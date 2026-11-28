@@ -227,3 +227,190 @@ export class WheelWeightsDto {
     @IsObject()
     weights: Record<string, number>;
 }
+
+// ======================= จัดการโปรผ่าน API (SUPER / STAFF) =======================
+const CODE_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const STAKE_RE = /^\d{1,6}[/-]\d{1,6}$/;
+const PRIZE_CODE_RE = /^[A-Za-z0-9_]{1,32}$/;
+const URL_RE = /^(https:\/\/|\/)/;
+
+/** สร้างโปรใหม่ (ค่าเริ่มต้น COMING_SOON = ผู้เล่น login ไม่ได้จนกว่าจะเปิด) */
+export class CreateCampaignDto {
+    @Matches(CODE_RE, { message: 'code must be 1-40 of a-z 0-9 - (e.g. christmas-2026)' })
+    code: string;
+
+    @IsString()
+    @MinLength(1)
+    @MaxLength(100)
+    name: string;
+
+    @IsOptional()
+    @IsIn(['COMING_SOON', 'OPEN', 'ENDED'])
+    status?: 'COMING_SOON' | 'OPEN' | 'ENDED';
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(100)
+    dateLabel?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    @Matches(URL_RE, { message: 'imageUrl must start with https:// or /' })
+    imageUrl?: string;
+
+    @IsOptional()
+    @IsInt()
+    @Min(0)
+    @Max(1000)
+    sortOrder?: number;
+}
+
+export class CreateWheelDto {
+    @Matches(CODE_RE, { message: 'code must be 1-40 of a-z 0-9 - (e.g. main)' })
+    code: string;
+
+    @IsString()
+    @MinLength(1)
+    @MaxLength(100)
+    name: string;
+
+    /** VIP ที่ได้ทุกครั้งที่หมุน (วัน) */
+    @IsInt()
+    @Min(0)
+    @Max(3650)
+    vipDays: number;
+
+    @IsOptional()
+    @IsInt()
+    @Min(0)
+    @Max(1000)
+    sortOrder?: number;
+}
+
+/** แก้วงล้อ — ส่งเฉพาะช่องที่จะเปลี่ยน (isActive = เปิด/ปิดวง แบบเดิม) */
+export class UpdateWheelDto {
+    @IsOptional()
+    @IsBoolean()
+    isActive?: boolean;
+
+    @IsOptional()
+    @IsString()
+    @MinLength(1)
+    @MaxLength(100)
+    name?: string;
+
+    @IsOptional()
+    @IsInt()
+    @Min(0)
+    @Max(3650)
+    vipDays?: number;
+
+    @IsOptional()
+    @IsInt()
+    @Min(0)
+    @Max(1000)
+    sortOrder?: number;
+}
+
+export class CreateStakeDto {
+    /** ระดับโต๊ะ เช่น "1/2" (หรือ "1-2") = ชื่อ sheet ตอน import */
+    @Matches(STAKE_RE, { message: 'stake must look like 1/2 or 50/100' })
+    stake: string;
+
+    @IsInt()
+    @Min(1)
+    @Max(10_000_000)
+    handsPerSpin: number;
+
+    @IsOptional()
+    @IsInt()
+    @Min(0)
+    @Max(1000)
+    sortOrder?: number;
+}
+
+export class UpdateStakeDto {
+    @IsInt()
+    @Min(1)
+    @Max(10_000_000)
+    handsPerSpin: number;
+}
+
+export class CreatePrizeDto {
+    /** รหัสรางวัล เช่น XM_1 (ไม่ซ้ำในวงเดียวกัน) */
+    @Matches(PRIZE_CODE_RE, { message: 'code must be 1-32 letters, digits or _' })
+    code: string;
+
+    @IsString()
+    @MinLength(1)
+    @MaxLength(100)
+    name: string;
+
+    @IsOptional()
+    @IsIn(['CASH', 'ITEM', 'BONUS'])
+    type?: 'CASH' | 'ITEM' | 'BONUS';
+
+    @IsOptional()
+    @IsInt()
+    @Min(0)
+    @Max(10_000_000_000)
+    valueLak?: number;
+
+    @IsInt()
+    @Min(0)
+    @Max(1_000_000)
+    qty: number;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    @Matches(URL_RE, { message: 'imageUrl must start with https:// or /' })
+    imageUrl?: string;
+
+    /** ลำดับช่องบนวงล้อ (ไม่ส่ง = ต่อท้าย) */
+    @IsOptional()
+    @IsInt()
+    @Min(0)
+    @Max(1000)
+    sortOrder?: number;
+}
+
+/** แก้รางวัล — ส่งเฉพาะช่องที่จะเปลี่ยน · qtyDelta = เพิ่ม/ลดจำนวน (ลดได้ไม่ต่ำกว่าที่ออกไปแล้ว) */
+export class UpdatePrizeDto {
+    @IsOptional()
+    @IsString()
+    @MinLength(1)
+    @MaxLength(100)
+    name?: string;
+
+    /** แก้ได้เฉพาะรางวัลที่ยังไม่มีใครได้ */
+    @IsOptional()
+    @IsInt()
+    @Min(0)
+    @Max(10_000_000_000)
+    valueLak?: number;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    @Matches(/^(https:\/\/|\/|$)/, { message: 'imageUrl must start with https:// or / ("" = remove)' })
+    imageUrl?: string;
+
+    @IsOptional()
+    @IsInt()
+    @Min(0)
+    @Max(1000)
+    sortOrder?: number;
+
+    @IsOptional()
+    @IsBoolean()
+    isActive?: boolean;
+
+    @IsOptional()
+    @IsInt()
+    @Min(-1_000_000)
+    @Max(1_000_000)
+    @NotEquals(0)
+    qtyDelta?: number;
+}

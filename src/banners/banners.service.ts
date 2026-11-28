@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { SupabaseService } from '../supabase/supabase.service';
 import { AppError, must } from '../common/app-error';
-import { AdminActor } from '../common/auth.guards';
+import { AdminActor, requireManager } from '../common/auth.guards';
 import { BannerFieldsDto } from './banners.dto';
 
 const BUCKET = 'banners';
@@ -199,8 +199,9 @@ function sniffImage(b: Buffer): { ext: string; mime: string } | null {
     return null;
 }
 
+/** SUPER / STAFF */
 function requireSuper(actor: AdminActor) {
-    if (actor.role !== 'SUPER') throw new AppError(403, 'SUPER_ADMIN_ONLY');
+    requireManager(actor);
 }
 
 function mapAdmin(r: BannerRow) {

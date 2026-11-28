@@ -10,6 +10,7 @@ import { CampaignModule } from './campaign/campaign.module';
 import { ImportsModule } from './imports/imports.module';
 import { ReportsModule } from './reports/reports.module';
 import { BannersModule } from './banners/banners.module';
+import { CommentsModule } from './comments/comments.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -32,6 +33,7 @@ import { HealthController } from './health.controller';
     ImportsModule,
     ReportsModule,
     BannersModule,
+    CommentsModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

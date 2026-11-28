@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Header,
   HttpCode,
@@ -16,6 +17,7 @@ import { Throttle } from '@nestjs/throttler';
 import { AdminActor, AdminGuard, ClubAdminAllowed, CurrentAdmin, CurrentUser, JwtPayload } from '../common/auth.guards';
 import { LoginDto } from '../player/login.dto';
 import {
+  AddPlayerClubDto,
   CreatePlayerDto,
   FulfillmentDto,
   ListPlayersQuery,
@@ -76,7 +78,22 @@ export class AdminController {
     return this.admin.updatePlayer(id, dto, actor);
   }
 
-  /** SUPER เท่านั้น */
+  /** ผูกผู้เล่นเข้า club (SUPER / STAFF) — 1 ผู้เล่นผูกได้หลาย club */
+  @UseGuards(AdminGuard)
+  @Post('players/:id/clubs')
+  @HttpCode(200)
+  addClub(@CurrentAdmin() actor: AdminActor, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AddPlayerClubDto) {
+    return this.admin.addClub(id, dto, actor);
+  }
+
+  /** เอาผู้เล่นออกจาก club (SUPER / STAFF) · :club = รหัส club เช่น CB */
+  @UseGuards(AdminGuard)
+  @Delete('players/:id/clubs/:club')
+  removeClub(@CurrentAdmin() actor: AdminActor, @Param('id', ParseUUIDPipe) id: string, @Param('club') club: string) {
+    return this.admin.removeClub(id, club, actor);
+  }
+
+  /** SUPER / STAFF */
   @UseGuards(AdminGuard)
   @Post('players/:id/reset-password')
   @HttpCode(200)
@@ -84,7 +101,7 @@ export class AdminController {
     return this.admin.resetPassword(id, actor);
   }
 
-  /** ดูรหัส: SUPER ทุกคน · admin club เฉพาะลูก club ตัวเอง (รหัสตอนสร้าง account) — บันทึกทุกครั้ง */
+  /** ดูรหัส: SUPER / STAFF ทุกคน · admin club เฉพาะผู้เล่นที่ผูกกับ club ตัวเอง (รหัสตอนสร้าง account) — บันทึกทุกครั้ง */
   @UseGuards(AdminGuard)
   @ClubAdminAllowed()
   @Get('players/:id/password')

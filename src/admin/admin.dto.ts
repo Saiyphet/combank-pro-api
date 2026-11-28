@@ -114,11 +114,21 @@ export class UpdatePlayerDto {
   @IsBoolean()
   isActive?: boolean;
 
-  /** SUPER / STAFF: ใส่ / เปลี่ยน club (รหัส "CB", ชื่อเต็ม หรือ X-Poker club ID) · "" = เอา club ออก */
+  /**
+   * (แบบเดิม) SUPER / STAFF: ผูก club เพิ่ม (รหัส "CB", ชื่อเต็ม หรือ X-Poker club ID) · "" = เอาออกจากทุก club
+   * แนะนำใช้ POST/DELETE /admin/players/:id/clubs แทน
+   */
   @IsOptional()
   @IsString()
   @MaxLength(64)
   clubName?: string;
+
+  /** SUPER / STAFF: Halloween hands (≥ 1,666 = ได้หมุน 1 ครั้ง) — แก้ไม่ได้หลังผู้เล่นหมุน Halloween แล้ว */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(10_000_000)
+  handsCount?: number;
 }
 
 /** ลูกค้าเปลี่ยนรหัสเอง */
@@ -171,6 +181,14 @@ export class ListPlayersQuery {
   @Min(1)
   @Max(200)
   limit = 50;
+}
+
+/** ผูกผู้เล่นเข้า club: รหัส ("CB"), ชื่อเต็ม หรือ X-Poker club ID */
+export class AddPlayerClubDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(64)
+  club: string;
 }
 
 export class FulfillmentDto {

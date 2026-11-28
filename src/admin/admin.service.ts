@@ -4,12 +4,14 @@ import * as bcrypt from 'bcryptjs';
 import { SupabaseService } from '../supabase/supabase.service';
 import { fetchAll } from '../supabase/fetch-all';
 import { AppError, must, throwRpcError } from '../common/app-error';
-import { AdminActor } from '../common/auth.guards';
+import { AdminActor, isManager, requireManager } from '../common/auth.guards';
+import { SimilarPlayerIndex, similarMessage } from '../common/similar-players';
 import { generatePassword, passwordVault } from '../common/password-vault';
 import { PlayerRow, mapRowPrize } from '../common/mappers';
 import { LoginDto } from '../player/login.dto';
 import { WheelService } from '../player/wheel.service';
 import {
+  AddPlayerClubDto,
   CreatePlayerDto,
   FulfillmentDto,
   ListPlayersQuery,
@@ -88,6 +90,11 @@ export class AdminService {
     const existing = await this.findByXpokerId(xpokerId);
     if (existing) throw new AppError(409, 'PLAYER_ALREADY_EXISTS', existing);
 
+    // เตือน (ไม่บล็อก): ID คล้าย ID ที่มีอยู่ / ชื่อซ้ำกับ ID อื่น — กันพิมพ์ ID ผิดหลักเดียว
+    const warnings = (await SimilarPlayerIndex.load(this.sb))
+      .find(xpokerId, dto.displayName)
+      .map((m) => ({ ...m, message: similarMessage(m) }));
+
     const password = generatePassword();
     const enc = passwordVault.encrypt(password);
     const { data, error } = await this.sb.db
@@ -112,6 +119,7 @@ export class AdminService {
       throw new AppError(409, 'PLAYER_ALREADY_EXISTS', dup ?? { username });
     }
     if (error) throw error;
+    if (club) await this.linkClub(data.id, club.id, adminId);
 
     let campaign: Record<string, unknown> | null = null;
     if (camp) {
@@ -128,13 +136,15 @@ export class AdminService {
       username,
       initialPassword: password,
       club: club ? { code: club.code.toUpperCase(), name: club.name } : null,
+      clubs: club ? [{ code: club.code.toUpperCase(), name: club.name }] : [],
       halloweenEligible: (dto.handsCount ?? 0) >= MIN_HANDS,
       ...(campaign ? { campaign } : {}),
+      warnings,
     };
   }
 
   private async validateCampaignPart(actor: AdminActor, c: NonNullable<CreatePlayerDto['campaign']>) {
-    if (actor.role !== 'SUPER') throw new AppError(403, 'SUPER_ADMIN_ONLY', { field: 'campaign' });
+    if (!isManager(actor)) throw new AppError(403, 'SUPER_ADMIN_ONLY', { field: 'campaign' });
     const camp = must(
       await this.sb.db
         .from('ld_campaigns')
@@ -187,6 +197,7 @@ export class AdminService {
     await this.sb.db.from('ld_hands_log').delete().eq('player_id', id);
     await this.sb.db.from('ld_player_hands').delete().eq('player_id', id);
     await this.sb.db.from('ld_spin_adjustments').delete().eq('player_id', id);
+    await this.sb.db.from('ld_player_clubs').delete().eq('player_id', id);
     await this.sb.db.from('ld_players').delete().eq('id', id);
   }
 
@@ -266,13 +277,16 @@ export class AdminService {
 
   async listPlayers(q: ListPlayersQuery, actor?: AdminActor) {
     let query = this.sb.db.from('ld_admin_players').select('*', { count: 'exact' });
-    // admin ประจำ club เห็นแค่ผู้เล่น club ตัวเอง (ไม่สน ?club= ที่ส่งมา)
-    if (actor?.role === 'ADMIN') query = query.eq('club_code', actor.club!.code.toLowerCase());
+    // admin ประจำ club เห็นแค่ผู้เล่นที่ผูกกับ club ตัวเอง (ไม่สน ?club= ที่ส่งมา)
+    if (actor?.role === 'ADMIN') query = query.contains('club_codes', [actor.club!.code.toLowerCase()]);
     if (q.spinStatus) query = query.eq('spin_status', q.spinStatus);
-    if (q.prizeCode) query = query.eq('prize_code', q.prizeCode);
+    // admin club กรองตามรางวัลไม่ได้ (ไม่ให้เดารางวัลได้)
+    if (q.prizeCode && actor?.role !== 'ADMIN') query = query.eq('prize_code', q.prizeCode);
     if (q.fulfillment) query = query.eq('fulfillment_status', q.fulfillment);
-    if (q.club?.trim().toLowerCase() === 'none') query = query.is('club_id', null);
-    else if (q.club) query = query.eq('club_code', q.club.trim().toLowerCase());
+    if (actor?.role !== 'ADMIN') {
+      if (q.club?.trim().toLowerCase() === 'none') query = query.is('club_codes', null);
+      else if (q.club) query = query.contains('club_codes', [q.club.trim().toLowerCase()]);
+    }
     if (q.q) {
       const term = q.q.replace(/[,()%*\\]/g, ' ').trim();
       if (term) {
@@ -300,23 +314,78 @@ export class AdminService {
   }
 
   async updatePlayer(id: string, dto: UpdatePlayerDto, actor?: AdminActor) {
-    await this.playerRow(id, actor);
+    const row = await this.playerRow(id, actor);
     const patch: Record<string, unknown> = {};
+    // Halloween hands — เพิ่มทีหลังได้ (เช่น account ที่สร้างจากโปรบุนทาดหลวง) แต่ห้ามแก้หลังหมุนแล้ว
+    if (dto.handsCount !== undefined && dto.handsCount !== row.hands_count) {
+      if (row.spin_status !== 'NOT_SPUN') {
+        throw new AppError(409, 'ALREADY_SPUN', { spinStatus: row.spin_status, handsCount: row.hands_count });
+      }
+      patch.hands_count = dto.handsCount;
+    }
     if (dto.displayName !== undefined) patch.display_name = dto.displayName.trim();
     if (dto.isActive !== undefined) patch.is_active = dto.isActive;
-    // ใส่ / เปลี่ยน club ("" = เอาออก) — หลังจากนี้ admin ของ club นั้นถึงจะเห็นผู้เล่นคนนี้
-    if (dto.clubName !== undefined) {
-      patch.club_id = dto.clubName.trim() ? (await this.findClub(dto.clubName)).id : null;
-    }
     if (Object.keys(patch).length) {
       must(await this.sb.db.from('ld_players').update(patch).eq('id', id).select('id'));
+    }
+    // (แบบเดิม) clubName: ผูก club เพิ่ม · "" = เอาออกจากทุก club
+    if (dto.clubName !== undefined) {
+      if (dto.clubName.trim()) await this.linkClub(id, (await this.findClub(dto.clubName)).id, actor?.id ?? null);
+      else {
+        must(await this.sb.db.from('ld_player_clubs').delete().eq('player_id', id).select('player_id'));
+        must(await this.sb.db.from('ld_players').update({ club_id: null }).eq('id', id).select('id'));
+      }
     }
     return this.getPlayer(id, actor);
   }
 
-  /** SUPER เท่านั้น — รหัสใหม่ SUPER ดูย้อนหลังได้ (admin club ดูไม่ได้) */
+  // ---------- ผู้เล่นหลาย club (SUPER / STAFF) ----------
+  /** ผูกผู้เล่นเข้า club — admin ของ club นั้นจะเห็นผู้เล่นคนนี้ */
+  async addClub(id: string, dto: AddPlayerClubDto, actor: AdminActor) {
+    requireManager(actor);
+    await this.playerRow(id, actor);
+    const club = await this.findClub(dto.club);
+    await this.linkClub(id, club.id, actor.id);
+    return this.getPlayer(id, actor);
+  }
+
+  /** เอาผู้เล่นออกจาก club — admin ของ club นั้นจะไม่เห็นผู้เล่นคนนี้อีก */
+  async removeClub(id: string, clubInput: string, actor: AdminActor) {
+    requireManager(actor);
+    await this.playerRow(id, actor);
+    const club = await this.findClub(clubInput);
+    const removed = must(
+      await this.sb.db.from('ld_player_clubs').delete().eq('player_id', id).eq('club_id', club.id).select('player_id'),
+    ) as unknown[];
+    if (!removed.length) throw new AppError(404, 'PLAYER_NOT_IN_CLUB', { club: club.code.toUpperCase() });
+    await this.syncPrimaryClub(id);
+    return this.getPlayer(id, actor);
+  }
+
+  /** ผูก club (ซ้ำได้ ไม่ error) + ตั้ง club หลักถ้ายังไม่มี */
+  private async linkClub(playerId: string, clubId: string, adminId: string | null) {
+    const { error } = await this.sb.db
+      .from('ld_player_clubs')
+      .upsert({ player_id: playerId, club_id: clubId, added_by: adminId }, { onConflict: 'player_id,club_id', ignoreDuplicates: true });
+    if (error) throw error;
+    await this.syncPrimaryClub(playerId);
+  }
+
+  /** ld_players.club_id = club หลัก (club แรกที่ผูก) — ไว้ให้ view / ของเดิมใช้ */
+  private async syncPrimaryClub(playerId: string) {
+    const links = must(
+      await this.sb.db.from('ld_player_clubs').select('club_id, added_at').eq('player_id', playerId).order('added_at').limit(50),
+    ) as { club_id: string }[];
+    const cur = must(await this.sb.db.from('ld_players').select('club_id').eq('id', playerId).single()) as { club_id: string | null };
+    const keep = links.some((l) => l.club_id === cur.club_id) ? cur.club_id : (links[0]?.club_id ?? null);
+    if (keep !== cur.club_id) {
+      must(await this.sb.db.from('ld_players').update({ club_id: keep }).eq('id', playerId).select('id'));
+    }
+  }
+
+  /** SUPER / STAFF — รหัสใหม่ SUPER/STAFF ดูย้อนหลังได้ (admin club ดูไม่ได้) */
   async resetPassword(id: string, actor: AdminActor) {
-    if (actor.role !== 'SUPER') throw new AppError(403, 'SUPER_ADMIN_ONLY');
+    requireManager(actor);
     const row = await this.playerRow(id, actor);
     const password = generatePassword();
     const enc = passwordVault.encrypt(password);
@@ -337,12 +406,11 @@ export class AdminService {
 
   /**
    * เปิดดูรหัสของผู้เล่น (บันทึกทุกครั้งว่าใครดู)
-   *   SUPER  → รหัสที่ระบบออกให้ / ที่ SUPER reset
-   *   ADMIN  → เฉพาะลูก club ตัวเอง และเฉพาะรหัสตอนสร้าง account
+   *   SUPER / STAFF → รหัสที่ระบบออกให้ / ที่ SUPER-STAFF reset
+   *   ADMIN         → ผู้เล่นที่ผูกกับ club ตัวเอง และเฉพาะรหัสตอนสร้าง account
    *   ลูกค้าเปลี่ยนรหัสเองแล้ว → ไม่มีใครดูได้ (404 PASSWORD_NOT_AVAILABLE)
    */
   async viewPassword(id: string, actor: AdminActor) {
-    if (actor.role !== 'SUPER' && actor.role !== 'ADMIN') throw new AppError(403, 'SUPER_ADMIN_ONLY');
     const row = await this.playerRow(id, actor);
     const stored = must(
       await this.sb.db.from('ld_players').select('password_enc, password_scope').eq('id', id).single(),
@@ -362,13 +430,13 @@ export class AdminService {
     return { id, username: row.username, password, scope: stored.password_scope };
   }
 
-  /** admin ประจำ club: ผู้เล่น club อื่น = 404 (ไม่บอกว่ามีอยู่) */
+  /** admin ประจำ club: ผู้เล่นที่ไม่ได้ผูกกับ club ตัวเอง = 404 (ไม่บอกว่ามีอยู่) */
   private async playerRow(id: string, actor?: AdminActor) {
     const row = must(
       await this.sb.db.from('ld_admin_players').select('*').eq('id', id).maybeSingle(),
     ) as PlayerRow | null;
     if (!row) throw new AppError(404, 'PLAYER_NOT_FOUND');
-    if (actor?.role === 'ADMIN' && row.club_code?.toLowerCase() !== actor.club!.code.toLowerCase()) {
+    if (actor?.role === 'ADMIN' && !(row.club_codes ?? []).includes(actor.club!.code.toLowerCase())) {
       throw new AppError(404, 'PLAYER_NOT_FOUND');
     }
     return row;
@@ -418,12 +486,12 @@ export class AdminService {
   }
 
   // ---------- weights ----------
-  /** ปรับอัตรา (SUPER เท่านั้น) — ส่งวงล้อเดียวหรือทั้งสองก็ได้ */
+  /** ปรับอัตรา (SUPER / STAFF) — ส่งวงล้อเดียวหรือทั้งสองก็ได้ */
   async updateWeights(adminId: string, dto: UpdateWeightsDto) {
     const admin = must(
       await this.sb.db.from('ld_admins').select('role').eq('id', adminId).maybeSingle(),
     ) as { role: string } | null;
-    if (admin?.role !== 'SUPER') throw new AppError(403, 'SUPER_ADMIN_ONLY');
+    requireManager(admin);
 
     if (!dto.mainWheel && !dto.cashWheel) throw new AppError(400, 'WEIGHTS_EMPTY');
     const p_main = dto.mainWheel ? toBasisPoints(dto.mainWheel, 'mainWheel') : null;
@@ -526,11 +594,34 @@ export class AdminService {
 /** รหัสของผู้เล่นคนนี้ admin คนนี้เปิดดูได้ไหม */
 function passwordAvailable(r: PlayerRow, actor?: AdminActor) {
   if (!actor || r.password_changed_at || !r.password_scope || !passwordVault.enabled()) return false;
-  if (actor.role === 'SUPER') return true;
+  if (isManager(actor)) return true;
   return actor.role === 'ADMIN' && r.password_scope === 'CLUB';
 }
 
+/**
+ * SUPER / STAFF: ข้อมูลครบ + ทุก club ที่ผูก
+ * admin club: เห็นแค่ club ตัวเอง · Halloween เห็นแค่ "หมุนแล้วไหม + สถานะจ่าย" (ไม่เห็นรางวัล / มูลค่า)
+ */
 function toAdminPlayer(r: PlayerRow, actor?: AdminActor) {
+  if (actor?.role === 'ADMIN') {
+    return {
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      xpokerPlayerId: r.xpoker_player_id,
+      handsCount: r.hands_count,
+      halloweenEligible: r.hands_count >= MIN_HANDS,
+      isActive: r.is_active,
+      createdAt: r.created_at,
+      club: actor.club,
+      clubs: actor.club ? [actor.club] : [],
+      passwordAvailable: passwordAvailable(r, actor),
+      passwordChangedByPlayer: !!r.password_changed_at,
+      spinStatus: r.spin_status,
+      spun: r.spin_status !== 'NOT_SPUN',
+      fulfillmentStatus: r.fulfillment_status,
+    };
+  }
   return {
     id: r.id,
     username: r.username,
@@ -542,6 +633,7 @@ function toAdminPlayer(r: PlayerRow, actor?: AdminActor) {
     createdAt: r.created_at,
     createdBy: r.created_by,
     club: r.club_code ? { code: r.club_code.toUpperCase(), name: r.club_name } : null,
+    clubs: r.clubs ?? [],
     passwordAvailable: passwordAvailable(r, actor),
     passwordChangedByPlayer: !!r.password_changed_at,
     spinStatus: r.spin_status,

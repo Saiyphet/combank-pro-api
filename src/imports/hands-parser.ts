@@ -30,6 +30,8 @@ export interface ImportIssue {
     message: string;
     value?: string | number | null;
     xpokerPlayerId?: string;
+    /** SIMILAR_ID / NAME_MATCHES_OTHER_ID: account ที่มีอยู่แล้วที่คล้ายกัน */
+    match?: { xpokerPlayerId: string; displayName: string };
 }
 
 const MAX_ROWS = 50_000;
