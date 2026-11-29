@@ -1,9 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
 import { createHash } from 'crypto';
 import { SupabaseService } from '../supabase/supabase.service';
 import { AppError, must } from '../common/app-error';
-import { AdminActor, JwtPayload, requireManager } from '../common/auth.guards';
+import { AdminActor, requireManager } from '../common/auth.guards';
 import { CreateCommentDto, CreateReplyDto, ListCommentsQuery, UpdateCommentDto } from './comments.dto';
 
 interface CommentRow {
@@ -24,17 +23,17 @@ const SELECT =
 
 /**
  * ความคิดเห็นจากหน้าเว็บ
- *  - ใครก็ส่งได้ (login แล้ว = บันทึกว่าเป็นใคร) · ผู้เล่นดูไม่ได้เลย
+ *  - ผู้เล่นที่ login แล้วส่งได้ (บันทึกว่าใคร) · ผู้เล่นดูไม่ได้เลย
  *  - SUPER / STAFF: ดู / ตอบกลับ (บันทึกภายใน) / ซ่อน / อ่านแล้ว-จัดการแล้ว / ลบถาวร
  */
 @Injectable()
 export class CommentsService {
     constructor(
         private readonly sb: SupabaseService,
-        private readonly jwt: JwtService,
     ) { }
 
-    async create(dto: CreateCommentDto, ctx: { authorization?: string; ip?: string; userAgent?: string }) {
+    /** ต้อง login — บันทึกว่าใครเขียน */
+    async create(playerId: string, dto: CreateCommentDto, ctx: { ip?: string; userAgent?: string }) {
         // ช่องกับดักบอท: คนจริงมองไม่เห็นจึงไม่กรอก → มีค่า = บอท (ตอบว่าสำเร็จ แต่ไม่บันทึก)
         if (dto.website?.trim()) return { ok: true };
         const message = dto.message.trim();
@@ -44,7 +43,7 @@ export class CommentsService {
             await this.sb.db
                 .from('ld_comments')
                 .insert({
-                    player_id: await this.playerFromToken(ctx.authorization),
+                    player_id: playerId,
                     message,
                     ip_hash: ctx.ip ? createHash('sha256').update(`${ctx.ip}|${process.env.JWT_SECRET ?? ''}`).digest('hex') : null,
                     user_agent: ctx.userAgent?.slice(0, 300) ?? null,
@@ -52,19 +51,6 @@ export class CommentsService {
                 .select('id'),
         );
         return { ok: true };
-    }
-
-    /** token ผู้เล่น (ถ้ามีและใช้ได้) → player id · ไม่มี / หมดอายุ = ส่งแบบไม่ระบุตัว */
-    private async playerFromToken(header?: string) {
-        if (!header?.startsWith('Bearer ')) return null;
-        try {
-            const p = await this.jwt.verifyAsync<JwtPayload>(header.slice(7));
-            if (p.role !== 'player') return null;
-            const row = must(await this.sb.db.from('ld_players').select('id').eq('id', p.sub).maybeSingle()) as { id: string } | null;
-            return row?.id ?? null;
-        } catch {
-            return null;
-        }
     }
 
     // ---------------- admin ----------------

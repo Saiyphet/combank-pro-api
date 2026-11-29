@@ -141,22 +141,13 @@ export const CurrentUser = createParamDecorator(
 );
 
 /**
- * ใช้หลัง PlayerGuard — login แยกต่อโปร:
- *  - route ที่มี :code → token ต้องเป็นของโปรนั้น (cmp = code)
- *  - route Halloween เดิม (ไม่มี :code) → token ไม่มี cmp หรือ cmp = halloween
- * ไม่ตรง → 401 CAMPAIGN_LOGIN_REQUIRED { campaign } ให้ frontend พาไปหน้า login ของโปรนั้น
+ * เดิม: token ผูกกับโปร (login แยกต่อโปร)
+ * ตอนนี้: login ครั้งเดียวใช้ได้ทุกโปร — ผ่านทุก token ผู้เล่น (โปร COMING_SOON ถูกกันใน service: 403 CAMPAIGN_NOT_OPEN)
+ * เก็บ class ไว้เพื่อให้ controller เดิมใช้ต่อได้
  */
 @Injectable()
 export class CampaignTokenGuard implements CanActivate {
-  private readonly halloween = process.env.HALLOWEEN_CAMPAIGN_CODE || 'halloween-2026';
-
-  canActivate(ctx: ExecutionContext) {
-    const req = ctx.switchToHttp().getRequest();
-    const user: JwtPayload | undefined = req.user;
-    const code: string | undefined = req.params?.code?.trim().toLowerCase();
-    const required = code ?? this.halloween;
-    const ok = code ? user?.cmp === code : !user?.cmp || user.cmp === this.halloween;
-    if (!ok) throw new AppError(401, 'CAMPAIGN_LOGIN_REQUIRED', { campaign: required });
+  canActivate() {
     return true;
   }
 }

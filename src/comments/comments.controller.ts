@@ -1,24 +1,25 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Ip, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { AdminActor, AdminGuard, CurrentAdmin } from '../common/auth.guards';
+import { AdminActor, AdminGuard, CurrentAdmin, CurrentUser, JwtPayload, PlayerGuard } from '../common/auth.guards';
 import { CreateCommentDto, CreateReplyDto, ListCommentsQuery, UpdateCommentDto } from './comments.dto';
 import { CommentsService } from './comments.service';
 
-/** หน้าเว็บ: POST /api/comments — ไม่ต้อง login (ถ้าส่ง token ผู้เล่นมา = บันทึกว่าเป็นใคร) · 5 ครั้ง / ชั่วโมง / IP */
+/** หน้าเว็บ: POST /api/comments — ต้อง login (token ผู้เล่น) · 5 ครั้ง / ชั่วโมง / IP */
 @Controller('comments')
 export class CommentsController {
     constructor(private readonly comments: CommentsService) { }
 
+    @UseGuards(PlayerGuard)
     @Throttle({ default: { limit: 5, ttl: 60 * 60_000 } })
     @Post()
     @HttpCode(201)
     create(
+        @CurrentUser() user: JwtPayload,
         @Body() dto: CreateCommentDto,
-        @Headers('authorization') authorization: string | undefined,
         @Headers('user-agent') userAgent: string | undefined,
         @Ip() ip: string,
     ) {
-        return this.comments.create(dto, { authorization, userAgent, ip });
+        return this.comments.create(user.sub, dto, { userAgent, ip });
     }
 }
 
