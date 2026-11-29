@@ -1,7 +1,7 @@
 import { Type } from 'class-transformer';
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 
-/** ส่งความคิดเห็น (ไม่ต้อง login) — website = ช่องกับดักบอท (honeypot) frontend ต้องซ่อนไว้ ห้ามกรอก */
+/** ส่งความคิดเห็น (ต้อง login) — website = ช่องกับดักบอท (honeypot) frontend ต้องซ่อนไว้ ห้ามกรอก */
 export class CreateCommentDto {
     @IsString()
     @MaxLength(1000)

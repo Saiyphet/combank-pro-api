@@ -132,7 +132,7 @@ export class CampaignService {
 
     /** ข้อมูลแคมเปญ + วงล้อ + ระดับโต๊ะ + รายการรางวัล + ยอดรวมของวง (ต้อง login โปรนี้) */
     async publicInfo(code: string) {
-        const camp = await this.campaign(code);
+        const camp = await this.playerCampaign(code);
         const [wheels, odds] = await Promise.all([this.wheels(camp.id), this.odds(camp.code)]);
         const spinCounts = await this.spinCounts(wheels.map((w) => w.id));
         return {
@@ -170,7 +170,7 @@ export class CampaignService {
      * ไม่รวมรายการที่ admin ยกเลิก · isMe = รายการของผู้เล่นที่เรียกเอง
      */
     async winners(playerId: string, code: string, q: WinnersQuery) {
-        const camp = await this.campaign(code);
+        const camp = await this.playerCampaign(code);
         let query = this.sb.db
             .from('ld_wheel_spin_list')
             .select('spin_id, player_id, wheel_code, wheel_name, xpoker_player_id, display_name, prize_code, prize_type, prize_name, prize_value_lak, vip_days, spun_at', { count: 'exact' })
@@ -203,7 +203,7 @@ export class CampaignService {
 
     /** ประวัติรางวัลของผู้เล่นคนนี้เท่านั้น (จาก token) — แบ่งหน้า + กรองวงได้ */
     async mySpins(playerId: string, code: string, q: MySpinsQuery) {
-        const camp = await this.campaign(code);
+        const camp = await this.playerCampaign(code);
         let query = this.sb.db
             .from('ld_wheel_spin_list')
             .select('spin_id, wheel_code, wheel_name, prize_code, prize_type, prize_name, prize_value_lak, vip_days, spun_at, fulfillment_status, delivered_at', { count: 'exact' })
@@ -253,7 +253,7 @@ export class CampaignService {
 
     /** สิทธิ์ของผู้เล่น: เหลือกี่ครั้งต่อวง + hands แต่ละระดับโต๊ะ + อีกกี่ hands ได้สิทธิ์ถัดไป + ประวัติหมุน */
     async myStatus(playerId: string, code: string) {
-        const camp = await this.campaign(code);
+        const camp = await this.playerCampaign(code);
         const d = await this.playerDetail(camp, playerId, false);
         return {
             campaign: camp.code,
@@ -980,6 +980,13 @@ export class CampaignService {
                 at: l.created_at,
             })),
         };
+    }
+
+    /** หน้าผู้เล่น: login ครั้งเดียวใช้ได้ทุกโปร — โปรที่ยัง COMING_SOON เปิดดูไม่ได้ */
+    private async playerCampaign(code: string) {
+        const c = await this.campaign(code);
+        if (c.status === 'COMING_SOON') throw new AppError(403, 'CAMPAIGN_NOT_OPEN', { campaign: c.code });
+        return c;
     }
 
     private async campaign(code: string) {

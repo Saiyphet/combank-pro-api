@@ -33,20 +33,21 @@ export class PlayerService {
     }
     if (!user.is_active) throw new AppError(403, 'PLAYER_DISABLED');
 
-    // login แยกต่อโปร: token ผูกกับโปรที่ login เข้า
-    const halloween = process.env.HALLOWEEN_CAMPAIGN_CODE || 'halloween-2026';
-    const campaign = (dto.campaign ?? halloween).trim().toLowerCase();
-    const camp = must(
-      await this.sb.db.from('ld_campaigns').select('code, status').eq('code', campaign).maybeSingle(),
-    ) as { code: string; status: string } | null;
-    if (!camp && campaign !== halloween) throw new AppError(404, 'CAMPAIGN_NOT_FOUND');
-    if (camp?.status === 'COMING_SOON') throw new AppError(403, 'CAMPAIGN_NOT_OPEN');
+    // login ครั้งเดียวใช้ได้ทุกโปร — token ไม่ผูกกับโปร
+    // ส่ง campaign มาด้วย (จากหน้า login ของโปร) = ตรวจว่ามีโปรนี้และไม่ใช่ COMING_SOON เท่านั้น
+    const campaign = dto.campaign?.trim().toLowerCase() || null;
+    if (campaign) {
+      const camp = must(
+        await this.sb.db.from('ld_campaigns').select('code, status').eq('code', campaign).maybeSingle(),
+      ) as { code: string; status: string } | null;
+      if (!camp) throw new AppError(404, 'CAMPAIGN_NOT_FOUND');
+      if (camp.status === 'COMING_SOON') throw new AppError(403, 'CAMPAIGN_NOT_OPEN');
+    }
 
     // ยังใช้รหัสที่ระบบออกให้ (admin สร้าง / import / Super reset) → ต้องเปลี่ยนรหัสก่อน
     // บัญชีเก่าที่ระบบไม่ได้เก็บรหัส (password_scope = null) ไม่ถูกบังคับ
     const mustChangePassword = !!user.password_scope;
     const payload: JwtPayload = { sub: user.id, role: 'player' };
-    if (dto.campaign) payload.cmp = campaign;
     if (mustChangePassword && forcePasswordChange()) payload.pwc = true;
     const accessToken = await this.jwt.signAsync(payload);
     const me = await this.me(user.id);
@@ -63,7 +64,7 @@ export class PlayerService {
     };
   }
 
-  /** ลูกค้าเปลี่ยนรหัสเอง → ส่ง token ใหม่ (โปรเดิม, ไม่มี pwc) กลับไป ไม่ต้อง login ซ้ำ */
+  /** ลูกค้าเปลี่ยนรหัสเอง → ส่ง token ใหม่ (ไม่มี pwc · ใช้ได้ทุกโปร) กลับไป ไม่ต้อง login ซ้ำ */
   async changePassword(user: JwtPayload, dto: { currentPassword: string; newPassword: string }) {
     const playerId = user.sub;
     const row = must(
@@ -87,9 +88,8 @@ export class PlayerService {
         .select('id'),
     );
     const payload: JwtPayload = { sub: playerId, role: 'player' };
-    if (user.cmp) payload.cmp = user.cmp;
     const accessToken = await this.jwt.signAsync(payload);
-    return { ok: true, accessToken, campaign: user.cmp ?? (process.env.HALLOWEEN_CAMPAIGN_CODE || 'halloween-2026') };
+    return { ok: true, accessToken };
   }
 
   async me(playerId: string) {
