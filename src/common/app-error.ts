@@ -29,6 +29,9 @@ const RPC_ERRORS: Record<string, number> = {
   INVALID_MODE: 400,
   DELTA_ZERO: 400,
   SPINS_BELOW_USED: 409,
+  HANDS_PER_SPIN_INVALID: 400,
+  PRIZE_QTY_BELOW_GIVEN: 409,
+  PRIZE_NOT_FOUND: 404,
 };
 
 export function throwRpcError(err: { message?: string }): never {

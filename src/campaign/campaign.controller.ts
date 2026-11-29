@@ -1,6 +1,7 @@
 import {
     Body,
     Controller,
+    Delete,
     Get,
     HttpCode,
     Param,
@@ -12,15 +13,30 @@ import {
     UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { AdminGuard, CampaignTokenGuard, CurrentUser, JwtPayload, PlayerGuard } from '../common/auth.guards';
+import {
+    AdminActor,
+    AdminGuard,
+    CampaignTokenGuard,
+    ClubAdminAllowed,
+    CurrentAdmin,
+    CurrentUser,
+    JwtPayload,
+    PlayerGuard,
+} from '../common/auth.guards';
 import { FulfillmentDto } from '../admin/admin.dto';
 import {
     AdjustSpinsDto,
+    CreateCampaignDto,
+    CreatePrizeDto,
+    CreateStakeDto,
+    CreateWheelDto,
     ListCampaignPlayersQuery,
     ListCampaignSpinsQuery,
     MySpinsQuery,
     SetHandsDto,
-    ToggleActiveDto,
+    UpdatePrizeDto,
+    UpdateStakeDto,
+    UpdateWheelDto,
     WinnersQuery,
     UpdateCampaignDto,
     WheelWeightsDto,
@@ -89,25 +105,108 @@ export class CampaignController {
 export class CampaignAdminController {
     constructor(private readonly campaigns: CampaignService) { }
 
+    /** admin club ดูได้ (รายชื่อโปร / วง / โต๊ะ) */
+    @ClubAdminAllowed()
     @Get('campaigns')
-    list() {
-        return this.campaigns.adminList();
+    list(@CurrentAdmin() actor: AdminActor) {
+        return this.campaigns.adminList(actor);
     }
 
-    /** สถานะ / ชื่อ / วันที่ / รูปการ์ด (SUPER) */
+    /** สร้างโปรใหม่ (SUPER / STAFF) — เริ่มที่ COMING_SOON */
+    @Post('campaigns')
+    createCampaign(@CurrentUser() user: JwtPayload, @Body() dto: CreateCampaignDto) {
+        return this.campaigns.createCampaign(user.sub, dto);
+    }
+
+    /** ตั้งค่าทั้งโปร: วง + โต๊ะ + รางวัล (SUPER / STAFF) */
+    @Get('campaigns/:code/config')
+    config(@Param(CODE) code: string) {
+        return this.campaigns.adminConfig(code);
+    }
+
+    @Post('campaigns/:code/wheels')
+    createWheel(@CurrentUser() user: JwtPayload, @Param(CODE) code: string, @Body() dto: CreateWheelDto) {
+        return this.campaigns.createWheel(user.sub, code, dto);
+    }
+
+    /** :stake ใช้ "1-2" แทน "1/2" */
+    @Post('campaigns/:code/wheels/:wheel/stakes')
+    createStake(
+        @CurrentUser() user: JwtPayload,
+        @Param(CODE) code: string,
+        @Param('wheel') wheel: string,
+        @Body() dto: CreateStakeDto,
+    ) {
+        return this.campaigns.createStake(user.sub, code, wheel, dto);
+    }
+
+    @Patch('campaigns/:code/wheels/:wheel/stakes/:stake')
+    updateStake(
+        @CurrentUser() user: JwtPayload,
+        @Param(CODE) code: string,
+        @Param('wheel') wheel: string,
+        @Param('stake') stake: string,
+        @Body() dto: UpdateStakeDto,
+    ) {
+        return this.campaigns.updateStake(user.sub, code, wheel, stake, dto);
+    }
+
+    @Delete('campaigns/:code/wheels/:wheel/stakes/:stake')
+    deleteStake(
+        @CurrentUser() user: JwtPayload,
+        @Param(CODE) code: string,
+        @Param('wheel') wheel: string,
+        @Param('stake') stake: string,
+    ) {
+        return this.campaigns.deleteStake(user.sub, code, wheel, stake);
+    }
+
+    @Post('campaigns/:code/wheels/:wheel/prizes')
+    createPrize(
+        @CurrentUser() user: JwtPayload,
+        @Param(CODE) code: string,
+        @Param('wheel') wheel: string,
+        @Body() dto: CreatePrizeDto,
+    ) {
+        return this.campaigns.createPrize(user.sub, code, wheel, dto);
+    }
+
+    @Patch('campaigns/:code/wheels/:wheel/prizes/:prize')
+    updatePrize(
+        @CurrentUser() user: JwtPayload,
+        @Param(CODE) code: string,
+        @Param('wheel') wheel: string,
+        @Param('prize') prize: string,
+        @Body() dto: UpdatePrizeDto,
+    ) {
+        return this.campaigns.updatePrize(user.sub, code, wheel, prize, dto);
+    }
+
+    @Delete('campaigns/:code/wheels/:wheel/prizes/:prize')
+    deletePrize(
+        @CurrentUser() user: JwtPayload,
+        @Param(CODE) code: string,
+        @Param('wheel') wheel: string,
+        @Param('prize') prize: string,
+    ) {
+        return this.campaigns.deletePrize(user.sub, code, wheel, prize);
+    }
+
+    /** สถานะ / ชื่อ / วันที่ / รูปการ์ด (SUPER / STAFF) */
     @Patch('campaigns/:code')
     updateCampaign(@CurrentUser() user: JwtPayload, @Param(CODE) code: string, @Body() dto: UpdateCampaignDto) {
         return this.campaigns.updateCampaign(user.sub, code, dto);
     }
 
+    /** เปิด/ปิดวง / ชื่อ / VIP ต่อครั้ง / ลำดับ (SUPER / STAFF) */
     @Patch('campaigns/:code/wheels/:wheel')
-    toggleWheel(
+    updateWheel(
         @CurrentUser() user: JwtPayload,
         @Param(CODE) code: string,
         @Param('wheel') wheel: string,
-        @Body() dto: ToggleActiveDto,
+        @Body() dto: UpdateWheelDto,
     ) {
-        return this.campaigns.setWheelActive(user.sub, code, wheel, dto.isActive);
+        return this.campaigns.updateWheel(user.sub, code, wheel, dto);
     }
 
     @Get('campaigns/:code/summary')
@@ -129,15 +228,18 @@ export class CampaignAdminController {
         return this.campaigns.adjustSpins(user.sub, code, dto);
     }
 
+    /** admin club ดูได้ — เฉพาะผู้เล่นที่ผูกกับ club ตัวเอง */
+    @ClubAdminAllowed()
     @Get('campaigns/:code/players')
-    players(@Param(CODE) code: string, @Query() q: ListCampaignPlayersQuery) {
-        return this.campaigns.listPlayers(code, q);
+    players(@CurrentAdmin() actor: AdminActor, @Param(CODE) code: string, @Query() q: ListCampaignPlayersQuery) {
+        return this.campaigns.listPlayers(code, q, actor);
     }
 
-    /** :player = playerId (uuid) หรือ X-Poker ID */
+    /** :player = playerId (uuid) หรือ X-Poker ID · admin club เห็น hands / สิทธิ์ / สถานะจ่าย (ไม่เห็นรางวัล) */
+    @ClubAdminAllowed()
     @Get('campaigns/:code/players/:player')
-    player(@Param(CODE) code: string, @Param('player') player: string) {
-        return this.campaigns.getPlayer(code, player);
+    player(@CurrentAdmin() actor: AdminActor, @Param(CODE) code: string, @Param('player') player: string) {
+        return this.campaigns.getPlayer(code, player, actor);
     }
 
     @Get('campaigns/:code/spins')

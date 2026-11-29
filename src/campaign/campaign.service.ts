@@ -2,9 +2,17 @@ import { Injectable } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
 import { fetchAll } from '../supabase/fetch-all';
 import { AppError, must, throwRpcError } from '../common/app-error';
+import { AdminActor, isManager } from '../common/auth.guards';
 import { FulfillmentDto } from '../admin/admin.dto';
 import {
     AdjustSpinsDto,
+    CreateCampaignDto,
+    CreatePrizeDto,
+    CreateStakeDto,
+    CreateWheelDto,
+    UpdatePrizeDto,
+    UpdateStakeDto,
+    UpdateWheelDto,
     ListCampaignPlayersQuery,
     ListCampaignSpinsQuery,
     MySpinsQuery,
@@ -85,6 +93,7 @@ interface SpinListRow {
     delivered_by: string | null;
     delivered_at: string | null;
     note: string | null;
+    club_codes?: string[] | null;
 }
 
 interface RpcSpin {
@@ -103,6 +112,8 @@ interface PlayerRef {
     xpokerPlayerId: string;
     isActive: boolean;
     club: { code: string; name: string | null } | null;
+    clubs: { code: string; name: string }[];
+    clubCodes: string[];
 }
 
 @Injectable()
@@ -119,7 +130,7 @@ export class CampaignService {
         return rows.map(card);
     }
 
-    /** ข้อมูลแคมเปญ + วงล้อ + ระดับโต๊ะ + รางวัล + อัตราสด (ต้อง login โปรนี้) */
+    /** ข้อมูลแคมเปญ + วงล้อ + ระดับโต๊ะ + รายการรางวัล + ยอดรวมของวง (ต้อง login โปรนี้) */
     async publicInfo(code: string) {
         const camp = await this.campaign(code);
         const [wheels, odds] = await Promise.all([this.wheels(camp.id), this.odds(camp.code)]);
@@ -146,11 +157,8 @@ export class CampaignService {
                         valueLak: p.value_lak,
                         imageUrl: p.image_url,
                         vipDays: w.vip_days,
-                        qtyTotal: p.qty_total,
-                        /** รางวัลนี้ออกไปแล้วกี่ครั้ง */
-                        qtyGiven: p.qty_total - p.qty_remaining,
-                        qtyRemaining: p.qty_remaining,
-                        oddsPct: Number(p.odds_pct ?? 0),
+                        // ไม่ส่งจำนวนที่เหลือ / ออกแล้ว / % ของแต่ละรางวัล (กันผู้เล่นเก็บสิทธิ์ไว้หมุนตอนรางวัลเล็กหมด)
+                        // ยอดรวมของวงอยู่ที่ totalPrizes / totalRemaining
                     })),
                 };
             }),
@@ -324,14 +332,14 @@ export class CampaignService {
 
     // =========================== admin ===========================
 
-    async adminList() {
+    async adminList(actor?: AdminActor) {
         const camps = must(
             await this.sb.db.from('ld_campaigns').select('*').order('sort_order').order('created_at'),
         ) as CampaignRow[];
         return Promise.all(
             camps.map(async (c) => ({
                 ...card(c),
-                handsSheetUrl: c.hands_sheet_url ?? null,
+                handsSheetUrl: isManager(actor) ? (c.hands_sheet_url ?? null) : undefined,
                 wheels: (await this.wheels(c.id)).map((w) => ({
                     code: w.code,
                     name: w.name,
@@ -362,15 +370,6 @@ export class CampaignService {
             await this.sb.db.from('ld_campaigns').update(patch).eq('id', camp.id).select('*').single(),
         ) as CampaignRow;
         return card(row);
-    }
-
-    /** เปิด/ปิดวงล้อ (SUPER) — สิทธิ์ที่สะสมไว้ยังอยู่ เปิดใหม่ก็หมุนต่อได้ */
-    async setWheelActive(adminId: string, code: string, wheelCode: string, isActive: boolean) {
-        await this.requireSuper(adminId);
-        const camp = await this.campaign(code);
-        const wheel = await this.wheel(camp, wheelCode);
-        must(await this.sb.db.from('ld_wheels').update({ is_active: isActive }).eq('id', wheel.id).select('id'));
-        return { campaign: camp.code, wheel: wheel.code, isActive };
     }
 
     /** เพิ่ม/ตั้ง hands → คืนรายละเอียดผู้เล่นพร้อมสิทธิ์ที่คำนวณใหม่ */
@@ -409,17 +408,17 @@ export class CampaignService {
      * ผู้เล่นทุก account (ยังไม่มี hands = 0 ทุกวง) — 1 แถวต่อคน
      * ?joined=YES = เฉพาะคนที่ร่วมแคมเปญแล้ว (มี hands / ถูกเพิ่มสิทธิ์ / เคยหมุน)
      */
-    async listPlayers(code: string, q: ListCampaignPlayersQuery) {
+    async listPlayers(code: string, q: ListCampaignPlayersQuery, actor?: AdminActor) {
         const camp = await this.campaign(code);
+        const clubAdmin = actor?.role === 'ADMIN' ? actor.club!.code.toLowerCase() : null;
         const [wheels, players, rows] = await Promise.all([
             this.wheels(camp.id),
-            fetchAll<PlayerViewRow>((from, to) =>
-                this.sb.db
-                    .from('ld_admin_players')
-                    .select('id, username, display_name, xpoker_player_id, is_active, club_code, club_name')
-                    .order('username')
-                    .range(from, to),
-            ),
+            fetchAll<PlayerViewRow>((from, to) => {
+                let qb = this.sb.db.from('ld_admin_players').select(PLAYER_SELECT);
+                // admin club เห็นแค่ผู้เล่นที่ผูกกับ club ตัวเอง
+                if (clubAdmin) qb = qb.contains('club_codes', [clubAdmin]);
+                return qb.order('username').range(from, to);
+            }),
             fetchAll<StatusRow>((from, to) =>
                 this.sb.db
                     .from('ld_player_wheel_status')
@@ -451,7 +450,8 @@ export class CampaignService {
                 displayName: p.display_name,
                 xpokerPlayerId: p.xpoker_player_id,
                 isActive: p.is_active,
-                club: p.club_code ? { code: p.club_code.toUpperCase(), name: p.club_name } : null,
+                ...clubFields(toPlayerRef(p), actor),
+                clubCodes: p.club_codes ?? [],
                 joined: list.length > 0,
                 totalRemaining: ws.reduce((a, w) => a + w.remaining, 0),
                 totalUsed: ws.reduce((a, w) => a + w.used, 0),
@@ -459,8 +459,10 @@ export class CampaignService {
             };
         });
 
-        if (q.club?.trim().toLowerCase() === 'none') items = items.filter((e) => !e.club);
-        else if (q.club) items = items.filter((e) => e.club?.code === q.club!.trim().toUpperCase());
+        if (!clubAdmin) {
+            if (q.club?.trim().toLowerCase() === 'none') items = items.filter((e) => !e.clubCodes.length);
+            else if (q.club) items = items.filter((e) => e.clubCodes.includes(q.club!.trim().toLowerCase()));
+        }
         if (q.q) {
             const t = q.q.trim().toLowerCase();
             items = items.filter(
@@ -478,15 +480,57 @@ export class CampaignService {
         items.sort((a, b) => Number(b.joined) - Number(a.joined) || b.totalRemaining - a.totalRemaining || a.username.localeCompare(b.username));
 
         const from = (q.page - 1) * q.limit;
-        return { total: items.length, page: q.page, limit: q.limit, items: items.slice(from, from + q.limit) };
+        return {
+            total: items.length,
+            page: q.page,
+            limit: q.limit,
+            items: items.slice(from, from + q.limit).map(({ clubCodes: _c, ...e }) => e),
+        };
     }
 
     /** รายละเอียดผู้เล่น — ใส่ playerId (uuid) หรือ X-Poker ID ก็ได้ (ยังไม่ร่วมแคมเปญก็ดูได้ ค่าเป็น 0) */
-    async getPlayer(code: string, idOrXpokerId: string) {
+    async getPlayer(code: string, idOrXpokerId: string, actor?: AdminActor) {
         const camp = await this.campaign(code);
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrXpokerId);
-        const playerId = isUuid ? idOrXpokerId : (await this.playerByXpokerId(idOrXpokerId)).id;
-        return this.playerDetail(camp, playerId, true);
+        const ref = isUuid ? await this.playerById(idOrXpokerId) : await this.playerByXpokerId(idOrXpokerId);
+        if (actor?.role !== 'ADMIN') {
+            const d = await this.playerDetail(camp, ref.id, true);
+            return { ...d, player: { ...d.player, ...clubFields(ref, actor) } };
+        }
+
+        // admin club: เฉพาะผู้เล่นที่ผูกกับ club ตัวเอง (ไม่ใช่ = 404 ไม่บอกว่ามีอยู่)
+        if (!ref.clubCodes.includes(actor.club!.code.toLowerCase())) throw new AppError(404, 'PLAYER_NOT_FOUND');
+        const d = await this.playerDetail(camp, ref.id, false);
+        const count = (st: string) => d.spins.filter((s) => s.fulfillmentStatus === st).length;
+        // เห็น hands / สิทธิ์ / หมุนกี่ครั้ง / สถานะจ่าย — ไม่เห็นชื่อรางวัล มูลค่า VIP ประวัติการแก้ และ club อื่น
+        return {
+            campaign: d.campaign,
+            player: {
+                id: ref.id,
+                username: ref.username,
+                displayName: ref.displayName,
+                xpokerPlayerId: ref.xpokerPlayerId,
+                isActive: ref.isActive,
+                ...clubFields(ref, actor),
+            },
+            totalRemaining: d.totalRemaining,
+            wheels: d.wheels.map((w) => ({
+                code: w.code,
+                name: w.name,
+                isOpen: w.isOpen,
+                spinsEarned: w.spinsFromHands + w.adjusted,
+                used: w.used,
+                remaining: w.remaining,
+                stakes: w.stakes,
+            })),
+            spins: {
+                total: d.spins.length,
+                spun: d.spins.length > 0,
+                PENDING: count('PENDING'),
+                DELIVERED: count('DELIVERED'),
+                CANCELLED: count('CANCELLED'),
+            },
+        };
     }
 
     async listSpins(code: string, q: ListCampaignSpinsQuery) {
@@ -497,7 +541,8 @@ export class CampaignService {
             .eq('campaign_code', camp.code);
         if (q.wheel) query = query.eq('wheel_code', q.wheel.trim().toLowerCase());
         if (q.fulfillment) query = query.eq('fulfillment_status', q.fulfillment);
-        if (q.club) query = query.ilike('club_code', escapeLike(q.club.trim()));
+        if (q.club?.trim().toLowerCase() === 'none') query = query.is('club_codes', null);
+        else if (q.club) query = query.contains('club_codes', [q.club.trim().toLowerCase()]);
         if (q.q) {
             const t = `%${escapeLike(q.q.trim()).replace(/[,()]/g, '')}%`;
             query = query.or(`username.ilike.${t},xpoker_player_id.ilike.${t},display_name.ilike.${t}`);
@@ -632,6 +677,213 @@ export class CampaignService {
         };
     }
 
+    // ======================= จัดการโปร (SUPER / STAFF) =======================
+
+    /** ทุกอย่างของโปรสำหรับหน้าตั้งค่า: วงล้อ + โต๊ะ (hands ต่อสิทธิ์) + รางวัล (จำนวน / อัตรา) */
+    async adminConfig(code: string) {
+        const camp = await this.campaign(code);
+        const [wheels, prizes] = await Promise.all([this.wheels(camp.id), this.adminPrizes(camp.code)]);
+        return {
+            ...card(camp),
+            handsSheetUrl: camp.hands_sheet_url ?? null,
+            wheels: wheels.map((w) => {
+                const p = prizes.find((x) => x.code === w.code);
+                return {
+                    code: w.code,
+                    name: w.name,
+                    vipDays: w.vip_days,
+                    isActive: w.is_active,
+                    sortOrder: w.sort_order,
+                    stakes: w.stakes.map((s) => ({ stake: s.code, handsPerSpin: s.hands_per_spin, sortOrder: s.sort_order })),
+                    oddsMode: p?.oddsMode ?? 'QUANTITY',
+                    totalPrizes: (p?.prizes ?? []).reduce((a, x) => a + x.qtyTotal, 0),
+                    totalRemaining: (p?.prizes ?? []).reduce((a, x) => a + x.qtyRemaining, 0),
+                    prizes: p?.prizes ?? [],
+                };
+            }),
+        };
+    }
+
+    async createCampaign(adminId: string, dto: CreateCampaignDto) {
+        await this.requireSuper(adminId);
+        const { error } = await this.sb.db.from('ld_campaigns').insert({
+            code: dto.code.trim().toLowerCase(),
+            name: dto.name.trim(),
+            status: dto.status ?? 'COMING_SOON',
+            date_label: dto.dateLabel?.trim() || null,
+            image_url: dto.imageUrl?.trim() || null,
+            sort_order: dto.sortOrder ?? 0,
+        });
+        if (error?.code === '23505') throw new AppError(409, 'CAMPAIGN_ALREADY_EXISTS', { code: dto.code });
+        if (error) throw error;
+        return this.adminConfig(dto.code);
+    }
+
+    async createWheel(adminId: string, code: string, dto: CreateWheelDto) {
+        await this.requireSuper(adminId);
+        const camp = await this.campaign(code);
+        const wheels = await this.wheels(camp.id);
+        const { error } = await this.sb.db.from('ld_wheels').insert({
+            campaign_id: camp.id,
+            code: dto.code.trim().toLowerCase(),
+            name: dto.name.trim(),
+            vip_days: dto.vipDays,
+            sort_order: dto.sortOrder ?? nextSort(wheels.map((w) => w.sort_order)),
+        });
+        if (error?.code === '23505') throw new AppError(409, 'WHEEL_ALREADY_EXISTS', { wheel: dto.code });
+        if (error) throw error;
+        return this.adminConfig(camp.code);
+    }
+
+    /** แก้วง: เปิด/ปิด (แบบเดิม) / ชื่อ / VIP ต่อครั้ง (มีผลกับการหมุนครั้งถัดไป) / ลำดับ */
+    async updateWheel(adminId: string, code: string, wheelCode: string, dto: UpdateWheelDto) {
+        await this.requireSuper(adminId);
+        const camp = await this.campaign(code);
+        const wheel = await this.wheel(camp, wheelCode);
+        const patch: Record<string, unknown> = {};
+        if (dto.isActive !== undefined) patch.is_active = dto.isActive;
+        if (dto.name !== undefined) patch.name = dto.name.trim();
+        if (dto.vipDays !== undefined) patch.vip_days = dto.vipDays;
+        if (dto.sortOrder !== undefined) patch.sort_order = dto.sortOrder;
+        if (!Object.keys(patch).length) throw new AppError(400, 'NOTHING_TO_UPDATE');
+        const row = must(
+            await this.sb.db.from('ld_wheels').update(patch).eq('id', wheel.id).select('code, name, vip_days, is_active, sort_order').single(),
+        ) as { code: string; name: string; vip_days: number; is_active: boolean; sort_order: number };
+        return { campaign: camp.code, wheel: row.code, isActive: row.is_active, name: row.name, vipDays: row.vip_days, sortOrder: row.sort_order };
+    }
+
+    async createStake(adminId: string, code: string, wheelCode: string, dto: CreateStakeDto) {
+        await this.requireSuper(adminId);
+        const camp = await this.campaign(code);
+        const wheels = await this.wheels(camp.id);
+        const wheel = wheels.find((w) => w.code === wheelCode.trim().toLowerCase());
+        if (!wheel) throw new AppError(404, 'WHEEL_NOT_FOUND');
+        const stake = normStake(dto.stake);
+        // ชื่อโต๊ะ = ชื่อ sheet ตอน import → ห้ามซ้ำทั้งโปร
+        if (wheels.some((w) => w.stakes.some((s) => s.code === stake))) throw new AppError(409, 'STAKE_ALREADY_EXISTS', { stake });
+        const { error } = await this.sb.db.from('ld_wheel_stakes').insert({
+            wheel_id: wheel.id,
+            code: stake,
+            hands_per_spin: dto.handsPerSpin,
+            sort_order: dto.sortOrder ?? nextSort(wheel.stakes.map((s) => s.sort_order)),
+        });
+        if (error?.code === '23505') throw new AppError(409, 'STAKE_ALREADY_EXISTS', { stake });
+        if (error) throw error;
+        return this.adminConfig(camp.code);
+    }
+
+    /** เปลี่ยน hands ต่อสิทธิ์ — สิทธิ์ของทุกคนคำนวณใหม่ทันที · ถ้ามีคนหมุนเกินสิทธิ์ใหม่ → 409 + รายชื่อ */
+    async updateStake(adminId: string, code: string, wheelCode: string, stakeCode: string, dto: UpdateStakeDto) {
+        await this.requireSuper(adminId);
+        const camp = await this.campaign(code);
+        const stake = (await this.wheel(camp, wheelCode)).stakes.find((s) => s.code === normStake(stakeCode));
+        if (!stake) throw new AppError(404, 'STAKE_NOT_FOUND');
+        const { error } = await this.sb.db.rpc('ld_set_stake_hands_per_spin', { p_stake_id: stake.id, p_value: dto.handsPerSpin });
+        if (error) {
+            if (error.message?.includes('SPINS_BELOW_USED')) {
+                throw new AppError(409, 'SPINS_BELOW_USED', {
+                    message: 'มีผู้เล่นหมุนไปมากกว่าสิทธิ์ที่จะได้จากค่าใหม่ — ไม่ได้เปลี่ยน',
+                    details: parseJson(error.details),
+                });
+            }
+            throwRpcError(error);
+        }
+        return this.adminConfig(camp.code);
+    }
+
+    /** ลบโต๊ะ — ได้เฉพาะโต๊ะที่ยังไม่มี hands / ประวัติ / import */
+    async deleteStake(adminId: string, code: string, wheelCode: string, stakeCode: string) {
+        await this.requireSuper(adminId);
+        const camp = await this.campaign(code);
+        const stake = (await this.wheel(camp, wheelCode)).stakes.find((s) => s.code === normStake(stakeCode));
+        if (!stake) throw new AppError(404, 'STAKE_NOT_FOUND');
+        for (const table of ['ld_player_hands', 'ld_hands_log', 'ld_hand_import_rows']) {
+            const { count, error } = await this.sb.db.from(table).select('stake_id', { count: 'exact', head: true }).eq('stake_id', stake.id);
+            if (error) throw error;
+            if (count) throw new AppError(409, 'STAKE_IN_USE', { stake: stake.code });
+        }
+        must(await this.sb.db.from('ld_wheel_stakes').delete().eq('id', stake.id).select('id'));
+        return this.adminConfig(camp.code);
+    }
+
+    async createPrize(adminId: string, code: string, wheelCode: string, dto: CreatePrizeDto) {
+        await this.requireSuper(adminId);
+        const camp = await this.campaign(code);
+        const wheel = await this.wheel(camp, wheelCode);
+        const existing = must(
+            await this.sb.db.from('ld_wheel_prizes').select('sort_order, weight_bp').eq('wheel_id', wheel.id),
+        ) as { sort_order: number; weight_bp: number }[];
+        const prizeCode = dto.code.trim().toUpperCase();
+        const { error } = await this.sb.db.from('ld_wheel_prizes').insert({
+            wheel_id: wheel.id,
+            code: prizeCode,
+            prize_type: dto.type ?? 'CASH',
+            name: dto.name.trim(),
+            value_lak: dto.valueLak ?? null,
+            image_url: dto.imageUrl?.trim() || null,
+            qty_total: dto.qty,
+            qty_remaining: dto.qty,
+            weight_bp: 0,
+            sort_order: dto.sortOrder ?? nextSort(existing.map((p) => p.sort_order)),
+        });
+        if (error?.code === '23505') throw new AppError(409, 'PRIZE_ALREADY_EXISTS', { code: prizeCode });
+        if (error) throw error;
+        const warnings = existing.some((p) => p.weight_bp > 0)
+            ? [{ code: 'WHEEL_USES_WEIGHTS', message: 'วงนี้ตั้ง % เองอยู่ — รางวัลใหม่มีโอกาส 0% จนกว่าจะตั้ง % ใหม่ทั้งวง' }]
+            : [];
+        return { ...(await this.adminConfig(camp.code)), warnings };
+    }
+
+    /** แก้รางวัล: ชื่อ / รูป / ลำดับ / เปิด-ปิด / เพิ่ม-ลดจำนวน · มูลค่าแก้ได้เฉพาะรางวัลที่ยังไม่มีใครได้ */
+    async updatePrize(adminId: string, code: string, wheelCode: string, prizeCode: string, dto: UpdatePrizeDto) {
+        await this.requireSuper(adminId);
+        const camp = await this.campaign(code);
+        const prize = await this.prize(camp, wheelCode, prizeCode);
+        const patch: Record<string, unknown> = {};
+        if (dto.name !== undefined) patch.name = dto.name.trim();
+        if (dto.imageUrl !== undefined) patch.image_url = dto.imageUrl.trim() || null;
+        if (dto.sortOrder !== undefined) patch.sort_order = dto.sortOrder;
+        if (dto.isActive !== undefined) patch.is_active = dto.isActive;
+        if (dto.valueLak !== undefined) {
+            if (await this.prizeWon(prize.id)) throw new AppError(409, 'PRIZE_ALREADY_WON', { code: prize.code });
+            patch.value_lak = dto.valueLak;
+        }
+        if (!Object.keys(patch).length && dto.qtyDelta === undefined) throw new AppError(400, 'NOTHING_TO_UPDATE');
+        if (Object.keys(patch).length) {
+            must(await this.sb.db.from('ld_wheel_prizes').update(patch).eq('id', prize.id).select('id'));
+        }
+        if (dto.qtyDelta !== undefined) {
+            const { error } = await this.sb.db.rpc('ld_adjust_prize_qty', { p_prize_id: prize.id, p_delta: dto.qtyDelta });
+            if (error) throwRpcError(error);
+        }
+        return this.adminConfig(camp.code);
+    }
+
+    /** ลบรางวัล — ได้เฉพาะรางวัลที่ยังไม่มีใครได้ (ที่มีคนได้แล้ว ใช้ isActive: false แทน) */
+    async deletePrize(adminId: string, code: string, wheelCode: string, prizeCode: string) {
+        await this.requireSuper(adminId);
+        const camp = await this.campaign(code);
+        const prize = await this.prize(camp, wheelCode, prizeCode);
+        if (await this.prizeWon(prize.id)) throw new AppError(409, 'PRIZE_ALREADY_WON', { code: prize.code });
+        must(await this.sb.db.from('ld_wheel_prizes').delete().eq('id', prize.id).select('id'));
+        return this.adminConfig(camp.code);
+    }
+
+    private async prize(camp: CampaignRow, wheelCode: string, prizeCode: string) {
+        const wheel = await this.wheel(camp, wheelCode);
+        const row = must(
+            await this.sb.db.from('ld_wheel_prizes').select('id, code').eq('wheel_id', wheel.id).eq('code', prizeCode.trim().toUpperCase()).maybeSingle(),
+        ) as { id: string; code: string } | null;
+        if (!row) throw new AppError(404, 'PRIZE_NOT_FOUND');
+        return row;
+    }
+
+    private async prizeWon(prizeId: string) {
+        const { count, error } = await this.sb.db.from('ld_wheel_spins').select('id', { count: 'exact', head: true }).eq('prize_id', prizeId);
+        if (error) throw error;
+        return (count ?? 0) > 0;
+    }
+
     // =========================== helpers ===========================
 
     /**
@@ -703,7 +955,9 @@ export class CampaignService {
 
         const base = {
             campaign: camp.code,
-            player: withAdminInfo ? player : { username: player.username, displayName: player.displayName },
+            player: withAdminInfo
+                ? (({ clubCodes: _c, ...p }) => p)(player)
+                : { username: player.username, displayName: player.displayName },
             totalRemaining: wheelOut.reduce((a, w) => a + w.remaining, 0),
             wheels: wheelOut,
             spins: spinRows.map(mapSpin),
@@ -805,18 +1059,19 @@ export class CampaignService {
         ) as OddsRow[];
     }
 
+    /** SUPER / STAFF */
     private async requireSuper(adminId: string) {
         const admin = must(
             await this.sb.db.from('ld_admins').select('role').eq('id', adminId).maybeSingle(),
         ) as { role: string } | null;
-        if (admin?.role !== 'SUPER') throw new AppError(403, 'SUPER_ADMIN_ONLY');
+        if (!isManager(admin)) throw new AppError(403, 'SUPER_ADMIN_ONLY');
     }
 
     private async playerByXpokerId(xpokerId: string): Promise<PlayerRef> {
         const row = must(
             await this.sb.db
                 .from('ld_admin_players')
-                .select('id, username, display_name, xpoker_player_id, is_active, club_code, club_name')
+                .select(PLAYER_SELECT)
                 .ilike('xpoker_player_id', escapeLike(xpokerId.trim()))
                 .limit(1)
                 .maybeSingle(),
@@ -829,7 +1084,7 @@ export class CampaignService {
         const row = must(
             await this.sb.db
                 .from('ld_admin_players')
-                .select('id, username, display_name, xpoker_player_id, is_active, club_code, club_name')
+                .select(PLAYER_SELECT)
                 .eq('id', id)
                 .maybeSingle(),
         ) as PlayerViewRow | null;
@@ -837,6 +1092,8 @@ export class CampaignService {
         return toPlayerRef(row);
     }
 }
+
+const PLAYER_SELECT = 'id, username, display_name, xpoker_player_id, is_active, club_code, club_name, club_codes, clubs';
 
 interface PlayerViewRow {
     id: string;
@@ -846,6 +1103,8 @@ interface PlayerViewRow {
     is_active: boolean;
     club_code: string | null;
     club_name: string | null;
+    club_codes: string[] | null;
+    clubs: { code: string; name: string }[] | null;
 }
 
 function toPlayerRef(r: PlayerViewRow): PlayerRef {
@@ -856,7 +1115,15 @@ function toPlayerRef(r: PlayerViewRow): PlayerRef {
         xpokerPlayerId: r.xpoker_player_id,
         isActive: r.is_active,
         club: r.club_code ? { code: r.club_code.toUpperCase(), name: r.club_name } : null,
+        clubs: r.clubs ?? [],
+        clubCodes: r.club_codes ?? [],
     };
+}
+
+/** SUPER / STAFF เห็นทุก club ที่ผูก · admin club เห็นแค่ club ตัวเอง */
+function clubFields(p: PlayerRef, actor?: AdminActor) {
+    if (actor?.role === 'ADMIN') return { club: actor.club, clubs: actor.club ? [actor.club] : [] };
+    return { club: p.club, clubs: p.clubs };
 }
 
 function card(c: CampaignRow) {
@@ -882,6 +1149,7 @@ function mapSpin(r: SpinListRow) {
                 displayName: r.display_name,
                 xpokerPlayerId: r.xpoker_player_id,
                 club: r.club_code ? { code: r.club_code.toUpperCase(), name: r.club_name } : null,
+                clubCodes: (r.club_codes ?? []).map((c) => c.toUpperCase()),
             }
             : undefined,
         prize: { code: r.prize_code, type: r.prize_type, name: r.prize_name, valueLak: r.prize_value_lak },
@@ -891,6 +1159,22 @@ function mapSpin(r: SpinListRow) {
         deliveredAt: r.delivered_at,
         note: r.note,
     };
+}
+
+function normStake(s: string) {
+    return s.trim().replace(/-/g, '/');
+}
+
+function nextSort(list: number[]) {
+    return list.length ? Math.max(...list) + 1 : 1;
+}
+
+function parseJson(s?: string | null) {
+    try {
+        return s ? JSON.parse(s) : null;
+    } catch {
+        return s;
+    }
 }
 
 function escapeLike(s: string) {

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
 import { fetchAll } from '../supabase/fetch-all';
 import { AppError, must } from '../common/app-error';
-import { AdminActor } from '../common/auth.guards';
+import { AdminActor, requireManager } from '../common/auth.guards';
 
 interface Stake {
     id: string;
@@ -25,6 +25,8 @@ interface PlayerInfo {
     is_active: boolean;
     club_code: string | null;
     club_name: string | null;
+    club_codes: string[] | null;
+    clubs: { code: string; name: string }[] | null;
 }
 interface StatusRow {
     player_id: string;
@@ -101,15 +103,19 @@ export class ReportsService {
                     .order('spin_id')
                     .range(from, to) as never,
         );
+        // ผู้เล่นที่ผูกหลาย club นับในทุก club ที่ผูก · แถว total นับแต่ละคนครั้งเดียว
         const groups = new Map<string, { club: { code: string; name: string | null } | null; ids: Set<string> }>();
+        const all = new Set<string>();
         for (const p of d.players.values()) {
-            const key = p.club_code ?? 'NONE';
-            if (!groups.has(key)) {
-                groups.set(key, { club: p.club_code ? { code: p.club_code.toUpperCase(), name: p.club_name } : null, ids: new Set() });
+            all.add(p.id);
+            const clubs = p.clubs?.length ? p.clubs : [null];
+            for (const c of clubs) {
+                const key = c?.code ?? 'NONE';
+                if (!groups.has(key)) groups.set(key, { club: c ? { code: c.code.toUpperCase(), name: c.name } : null, ids: new Set() });
+                groups.get(key)!.ids.add(p.id);
             }
-            groups.get(key)!.ids.add(p.id);
         }
-        const items = [...groups.values()].map((g) => {
+        const summarize = (g: { club: { code: string; name: string | null } | null; ids: Set<string> }) => {
             const hands = d.hands.filter((h) => g.ids.has(h.player_id) && h.hands > 0);
             const byWheel: Record<string, number> = {};
             for (const s of d.stakes) byWheel[s.wheel] = byWheel[s.wheel] ?? 0;
@@ -126,9 +132,11 @@ export class ReportsService {
                 spinsUsed: st.reduce((a, s) => a + s.used, 0),
                 cashWonLak: sp.filter((s) => s.prize_type === 'CASH').reduce((a, s) => a + Number(s.prize_value_lak ?? 0), 0),
             };
-        });
+        };
+        const items = [...groups.values()].map(summarize);
         items.sort((a, b) => b.totalHands - a.totalHands);
-        return { campaign: d.code, items };
+        const { club: _c, ...total } = summarize({ club: null, ids: all });
+        return { campaign: d.code, items, total };
     }
 
     /** ใครเล่นมากสุด — ?stake=1/2 (โต๊ะเดียว) หรือ ?wheel=gold (รวมโต๊ะในวง) หรือรวมทุกโต๊ะ */
@@ -162,6 +170,7 @@ export class ReportsService {
                     displayName: p?.display_name,
                     username: p?.username,
                     club: p?.club_code ? { code: p.club_code.toUpperCase(), name: p.club_name } : null,
+                    clubs: p?.clubs ?? [],
                     hands: e.hands,
                     spinsFromHands: e.spins,
                     byStake: e.byStake,
@@ -199,6 +208,7 @@ export class ReportsService {
                 xpokerPlayerId: p?.xpoker_player_id,
                 displayName: p?.display_name,
                 club: p?.club_code ? p.club_code.toUpperCase() : null,
+                clubs: (p?.club_codes ?? []).map((c) => c.toUpperCase()),
             };
         };
 
@@ -225,7 +235,7 @@ export class ReportsService {
                 at: l.created_at,
             }));
         const withHands = new Set(d.hands.filter((h) => h.hands > 0).map((h) => h.player_id));
-        const noClub = [...withHands].filter((pid) => !d.players.get(pid)?.club_code).map(who);
+        const noClub = [...withHands].filter((pid) => !d.players.get(pid)?.club_codes?.length).map(who);
         const disabled = [...withHands].filter((pid) => d.players.get(pid) && !d.players.get(pid)!.is_active).map(who);
 
         return {
@@ -241,7 +251,7 @@ export class ReportsService {
 
     // ---------------- data ----------------
     private async load(actor: AdminActor, code: string) {
-        if (actor.role !== 'SUPER') throw new AppError(403, 'SUPER_ADMIN_ONLY');
+        requireManager(actor);
         const camp = must(
             await this.sb.db.from('ld_campaigns').select('id, code').eq('code', code.trim().toLowerCase()).maybeSingle(),
         ) as { id: string; code: string } | null;
@@ -271,7 +281,7 @@ export class ReportsService {
             fetchAll<PlayerInfo>((from, to) =>
                 this.sb.db
                     .from('ld_admin_players')
-                    .select('id, username, display_name, xpoker_player_id, is_active, club_code, club_name')
+                    .select('id, username, display_name, xpoker_player_id, is_active, club_code, club_name, club_codes, clubs')
                     .order('id')
                     .range(from, to),
             ),

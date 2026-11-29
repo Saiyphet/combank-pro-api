@@ -26,6 +26,9 @@ export interface PlayerRow {
   prize_group: 'CASH' | 'BONUS' | null;
   prize_name: string | null;
   prize_value_lak: number | null;
+  /** ทุก club ที่ผูก (ตัวเล็ก) — null = ยังไม่มี club */
+  club_codes: string[] | null;
+  clubs: { code: string; name: string }[] | null;
 }
 
 /** prize ใน jsonb ที่ RPC คืน (to_jsonb(ld_prizes)) */

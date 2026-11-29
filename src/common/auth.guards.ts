@@ -80,6 +80,12 @@ export interface AdminActor {
   club: { code: string; name: string } | null;
 }
 
+/** SUPER และ STAFF ทำได้ทุกอย่างเหมือนกัน (ยกเว้นจัดการบัญชี admin = SUPER เท่านั้น) */
+export const isManager = (actor?: { role: string } | null) => actor?.role === 'SUPER' || actor?.role === 'STAFF';
+export function requireManager(actor?: { role: string } | null) {
+  if (!isManager(actor)) throw new AppError(403, 'SUPER_ADMIN_ONLY');
+}
+
 /** route ที่ admin ประจำ club (role ADMIN) ใช้ได้ — นอกนั้น ADMIN ได้ 403 CLUB_ADMIN_FORBIDDEN */
 export const CLUB_ADMIN_ALLOWED = 'clubAdminAllowed';
 export const ClubAdminAllowed = () => SetMetadata(CLUB_ADMIN_ALLOWED, true);

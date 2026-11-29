@@ -20,7 +20,7 @@ interface CashOddsRow extends MainOddsRow {
 /** อ่านอัตราสดของ 2 วงล้อ (ld_main_wheel_odds / ld_cash_wheel_odds) */
 @Injectable()
 export class WheelService {
-  constructor(private readonly sb: SupabaseService) {}
+  constructor(private readonly sb: SupabaseService) { }
 
   async raw() {
     const [main, cash] = await Promise.all([
@@ -30,22 +30,20 @@ export class WheelService {
     return { main: must<MainOddsRow[]>(main), cash: must<CashOddsRow[]>(cash) };
   }
 
-  /** รูปแบบสำหรับผู้เล่น (GET /api/prizes) */
+  /**
+   * รูปแบบสำหรับผู้เล่น (GET /api/prizes) — รายการรางวัล + ยอดรวมของวง
+   * ไม่ส่งจำนวนที่เหลือ / % ของแต่ละรางวัล (admin ดูได้ที่ GET /admin/prizes)
+   */
   async publicWheels() {
     const { main, cash } = await this.raw();
     return {
       mainWheel: {
+        totalPrizes: sum(main.map((r) => r.qty_total)),
         totalRemaining: sum(main.map((r) => r.qty_remaining)),
-        segments: main.map((r, i) => ({
-          slot: i + 1,
-          code: r.code,
-          name: r.name,
-          qtyTotal: r.qty_total,
-          qtyRemaining: r.qty_remaining,
-          oddsPct: Number(r.odds_pct ?? 0),
-        })),
+        segments: main.map((r, i) => ({ slot: i + 1, code: r.code, name: r.name })),
       },
       cashWheel: {
+        totalPrizes: sum(cash.map((r) => r.qty_total)),
         totalRemaining: sum(cash.map((r) => r.qty_remaining)),
         segments: cash.map((r, i) => ({
           slot: i + 1,
@@ -53,9 +51,6 @@ export class WheelService {
           name: r.name,
           valueLak: r.value_lak,
           imageUrl: r.image_url,
-          qtyTotal: r.qty_total,
-          qtyRemaining: r.qty_remaining,
-          oddsPct: Number(r.odds_pct ?? 0),
         })),
       },
     };

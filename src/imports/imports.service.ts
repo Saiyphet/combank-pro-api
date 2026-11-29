@@ -3,12 +3,14 @@ import { createHash } from 'crypto';
 import { SupabaseService } from '../supabase/supabase.service';
 import { fetchAll } from '../supabase/fetch-all';
 import { AppError, must } from '../common/app-error';
-import { AdminActor } from '../common/auth.guards';
+import { AdminActor, requireManager } from '../common/auth.guards';
 import { generatePassword, passwordVault } from '../common/password-vault';
+import { SimilarPlayerIndex, similarMessage } from '../common/similar-players';
 import { ImportIssue, ParsedEntry, StakeRef, parseHandsWorkbook } from './hands-parser';
 
 const PREVIEW_TTL_MIN = 120;
 const CHANGE_SAMPLE = 300;
+const ACCOUNT_BATCH = 200;
 
 interface CampaignRef {
     id: string;
@@ -64,8 +66,8 @@ export class ImportsService {
 
         // ผู้เล่น + hands ปัจจุบัน
         const [players, current] = await Promise.all([
-            fetchAll<{ id: string; xpoker_player_id: string; is_active: boolean }>((from, to) =>
-                this.sb.db.from('ld_players').select('id, xpoker_player_id, is_active').order('id').range(from, to),
+            fetchAll<{ id: string; xpoker_player_id: string; display_name: string; is_active: boolean }>((from, to) =>
+                this.sb.db.from('ld_players').select('id, xpoker_player_id, display_name, is_active').order('id').range(from, to),
             ),
             fetchAll<{ player_id: string; stake_id: string; hands: number }>((from, to) =>
                 this.sb.db
@@ -81,7 +83,7 @@ export class ImportsService {
         const handsBy = new Map(current.map((h) => [`${h.player_id}|${h.stake_id}`, h.hands]));
 
         const changes: (ParsedEntry & { playerId: string | null; oldHands: number })[] = [];
-        const newAccounts = new Map<string, { xpokerPlayerId: string; name: string | null }>();
+        const newAccounts = new Map<string, { xpokerPlayerId: string; name: string | null; sheet: string; row: number }>();
         let unchanged = 0;
 
         for (const e of parsed.entries) {
@@ -102,7 +104,7 @@ export class ImportsService {
                 continue;
             }
             if (!p && !newAccounts.has(e.xpokerPlayerId.toLowerCase())) {
-                newAccounts.set(e.xpokerPlayerId.toLowerCase(), { xpokerPlayerId: e.xpokerPlayerId, name: e.name });
+                newAccounts.set(e.xpokerPlayerId.toLowerCase(), { xpokerPlayerId: e.xpokerPlayerId, name: e.name, sheet: e.sheet, row: e.row });
             }
             if (p && !p.is_active) {
                 warnings.push({ sheet: e.sheet, row: e.row, code: 'PLAYER_DISABLED', xpokerPlayerId: e.xpokerPlayerId, message: 'บัญชีถูกปิดอยู่ — hands ถูกบันทึก แต่หมุนไม่ได้จนกว่าจะเปิด' });
@@ -115,6 +117,18 @@ export class ImportsService {
             }
             changes.push({ ...e, playerId: p?.id ?? null, oldHands: old });
         }
+
+        // account ใหม่ที่ ID คล้าย ID เดิม / ชื่อซ้ำกับ ID อื่น → เตือน (กันพิมพ์ ID ผิดหลักเดียว) — ไม่บล็อก
+        const similar = new SimilarPlayerIndex(players);
+        let similarCount = 0;
+        for (const a of newAccounts.values()) {
+            for (const m of similar.find(a.xpokerPlayerId, a.name)) {
+                similarCount++;
+                warnings.push({ sheet: a.sheet, row: a.row, code: m.code, xpokerPlayerId: a.xpokerPlayerId, match: m.match, message: similarMessage(m) });
+            }
+        }
+        // เตือนที่ต้องตรวจก่อน (ID คล้าย) ขึ้นก่อน
+        warnings.sort((x, y) => rank(x.code) - rank(y.code));
 
         const contentHash = createHash('sha256')
             .update(
@@ -155,6 +169,7 @@ export class ImportsService {
             newAccounts: newAccounts.size,
             spinsGained: spinsGained(changes, stakes),
             warnings: warnings.length,
+            similarAccounts: similarCount,
         };
 
         if (errors.length) {
@@ -205,7 +220,7 @@ export class ImportsService {
             canConfirm: true,
             summary,
             warnings: warnings.slice(0, 500),
-            newAccounts: [...newAccounts.values()].slice(0, 1000),
+            newAccounts: [...newAccounts.values()].slice(0, 1000).map((a) => ({ xpokerPlayerId: a.xpokerPlayerId, name: a.name })),
             changes: changes.slice(0, CHANGE_SAMPLE).map((c) => ({
                 sheet: c.sheet,
                 row: c.row,
@@ -255,6 +270,9 @@ export class ImportsService {
             ) as { xpoker_player_id: string }[];
             found.forEach((f) => existing.add(f.xpoker_player_id.toLowerCase()));
         }
+        // สร้าง account ที่ยังไม่มีเป็นชุด ๆ (ชุดละ 200) — hash รหัสใน DB (เร็วกว่า Render free)
+        // แต่ละคำสั่งสั้น → ไม่ชน statement timeout แม้สร้างหลายพัน account
+        // ถ้าขั้นตั้ง hands ล้มเหลว (เช่น IMPORT_CONFLICT) account ที่สร้างแล้วยังอยู่ (hands = 0, ไม่มี club) — import ครั้งถัดไปใช้ต่อ
         const newAccounts = ids
             .filter((r) => !existing.has(r.xpoker_player_id.toLowerCase()))
             .map((r) => {
@@ -267,18 +285,29 @@ export class ImportsService {
                     display_name: (r.name ?? '').trim().slice(0, 100) || r.xpoker_player_id,
                 };
             });
+        let created = 0;
+        for (let i = 0; i < newAccounts.length; i += ACCOUNT_BATCH) {
+            const { data: n, error: e } = await this.sb.db.rpc('ld_create_import_accounts', {
+                p_import_id: imp.id,
+                p_admin_id: actor.id,
+                p_accounts: newAccounts.slice(i, i + ACCOUNT_BATCH),
+            });
+            if (e) throw importRpcError(e);
+            created += Number(n ?? 0);
+        }
 
         const { data, error } = await this.sb.db.rpc('ld_apply_hand_import', {
             p_import_id: imp.id,
             p_admin_id: actor.id,
-            p_new_accounts: newAccounts,
+            p_new_accounts: [],
         });
         if (error) throw importRpcError(error);
         const result = data as { appliedRows: number; createdAccounts: number };
         return {
             importId: imp.id,
             status: 'APPLIED',
-            ...result,
+            appliedRows: result.appliedRows,
+            createdAccounts: created + result.createdAccounts,
             newAccounts: newAccounts.map((a) => ({ xpokerPlayerId: a.xpoker_player_id, username: a.username })),
         };
     }
@@ -416,8 +445,13 @@ function spinsGained(changes: { stake: StakeRef; hands: number; oldHands: number
     return out;
 }
 
+/** SUPER / STAFF */
+function rank(code: string) {
+    return ({ SIMILAR_ID: 0, NAME_MATCHES_OTHER_ID: 1, DUPLICATE_DATA: 2 } as Record<string, number>)[code] ?? 5;
+}
+
 function requireSuper(actor: AdminActor) {
-    if (actor.role !== 'SUPER') throw new AppError(403, 'SUPER_ADMIN_ONLY');
+    requireManager(actor);
 }
 
 /** error จาก RPC import → code + รายละเอียด (details เป็น JSON) */
