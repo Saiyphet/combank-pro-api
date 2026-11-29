@@ -7,11 +7,12 @@ import {
     ParseUUIDPipe,
     Patch,
     Post,
+    UploadedFile,
     UploadedFiles,
     UseGuards,
     UseInterceptors,
 } from '@nestjs/common';
-import { FileFieldsInterceptor } from '@nestjs/platform-express';
+import { FileFieldsInterceptor, FileInterceptor } from '@nestjs/platform-express';
 import { AdminActor, AdminGuard, CurrentAdmin } from '../common/auth.guards';
 import { BannerFieldsDto } from './banners.dto';
 import { BannersService } from './banners.service';
@@ -67,5 +68,18 @@ export class BannersAdminController {
     @Delete(':id')
     remove(@CurrentAdmin() a: AdminActor, @Param('id', ParseUUIDPipe) id: string) {
         return this.banners.remove(a, id);
+    }
+}
+
+/** admin (SUPER / STAFF): POST /api/admin/images — multipart/form-data "image" (jpg / png / webp ≤ 2 MB) → { url } */
+@UseGuards(AdminGuard)
+@Controller('admin/images')
+export class AdminImagesController {
+    constructor(private readonly banners: BannersService) { }
+
+    @Post()
+    @UseInterceptors(FileInterceptor('image', { limits: { fileSize: 2 * 1024 * 1024, files: 1 } }))
+    upload(@CurrentAdmin() a: AdminActor, @UploadedFile() file?: Express.Multer.File) {
+        return this.banners.uploadImage(a, file);
     }
 }

@@ -166,12 +166,23 @@ export class BannersService {
         }
     }
 
+    /**
+     * POST /admin/images (SUPER / STAFF): อัปโหลดรูปเดียว (รูปการ์ดโปร / รูปรางวัล) → { url }
+     * ใช้ bucket เดียวกับ banner (public) · ตรวจชนิดจากเนื้อไฟล์ · ≤ 2 MB · admin ไม่ต้องเข้า Supabase เอง
+     */
+    async uploadImage(actor: AdminActor, file?: UploadedImage) {
+        requireManager(actor);
+        if (!file) throw new AppError(400, 'FILE_REQUIRED');
+        const { url } = await this.upload(file, [], 'images/');
+        return { url };
+    }
+
     /** ตรวจชนิดจากเนื้อไฟล์จริง (ไม่เชื่อชื่อ/MIME ที่ส่งมา) แล้วอัปโหลด */
-    private async upload(file: UploadedImage, uploaded: string[]) {
+    private async upload(file: UploadedImage, uploaded: string[], folder = '') {
         if (file.size > MAX_IMAGE) throw new AppError(413, 'IMAGE_TOO_LARGE', { maxBytes: MAX_IMAGE });
         const type = sniffImage(file.buffer);
         if (!type) throw new AppError(400, 'IMAGE_TYPE_NOT_ALLOWED', { allowed: ['jpg', 'png', 'webp'] });
-        const path = `${new Date().toISOString().slice(0, 7)}/${randomUUID()}.${type.ext}`;
+        const path = `${folder}${new Date().toISOString().slice(0, 7)}/${randomUUID()}.${type.ext}`;
         const { error } = await this.sb.db.storage.from(BUCKET).upload(path, file.buffer, {
             contentType: type.mime,
             cacheControl: '31536000',

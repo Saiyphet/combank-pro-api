@@ -592,6 +592,7 @@ export class CampaignService {
                     type: p.prize_type,
                     name: p.name,
                     valueLak: p.value_lak,
+                    imageUrl: p.image_url,
                     qtyTotal: p.qty_total,
                     qtyGiven: p.qty_total - p.qty_remaining,
                     qtyRemaining: p.qty_remaining,
