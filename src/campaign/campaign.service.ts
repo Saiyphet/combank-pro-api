@@ -39,6 +39,9 @@ interface WheelRow {
     vip_days: number;
     sort_order: number;
     is_active: boolean;
+    final_round: boolean;
+    final_one_spin_per_player: boolean;
+    final_started_at: string | null;
     stakes: { id: string; code: string; hands_per_spin: number; sort_order: number }[];
 }
 
@@ -102,6 +105,7 @@ interface RpcSpin {
     spun_at: string;
     vip_days: number;
     remaining: number;
+    phase?: 'NORMAL' | 'FINAL';
     prize: { code: string; type: string; name: string; value_lak: number | null; image_url: string | null };
 }
 
@@ -145,6 +149,7 @@ export class CampaignService {
                     vipDays: w.vip_days,
                     isOpen: w.is_active,
                     stakes: w.stakes.map((s) => ({ stake: s.code, handsPerSpin: s.hands_per_spin })),
+                    ...finalInfo(w),
                     /** วงนี้ถูกหมุนไปแล้วกี่รอบ (ผู้เล่นทุกคนรวมกัน) */
                     totalSpins: spinCounts.get(w.id) ?? 0,
                     totalPrizes: prizes.reduce((a, p) => a + p.qty_total, 0),
@@ -291,6 +296,8 @@ export class CampaignService {
             spunAt: r.spun_at,
             vipDays: r.vip_days,
             remaining: r.remaining,
+            /** NORMAL / FINAL (รอบสุดท้าย: รางวัลที่เหลือโอกาสเท่ากัน) */
+            phase: r.phase ?? 'NORMAL',
             prize: {
                 code: r.prize.code,
                 type: r.prize.type,
@@ -654,6 +661,12 @@ export class CampaignService {
     async adminConfig(code: string) {
         const camp = await this.campaign(code);
         const [wheels, prizes] = await Promise.all([this.wheels(camp.id), this.adminPrizes(camp.code)]);
+        const groupRows = wheels.length
+            ? (must(
+                await this.sb.db.from('ld_wheel_prizes').select('wheel_id, code, limit_group').in('wheel_id', wheels.map((w) => w.id)),
+            ) as { wheel_id: string; code: string; limit_group: string | null }[])
+            : [];
+        const groups = new Map(groupRows.map((g) => [`${g.wheel_id}:${g.code}`, g.limit_group]));
         return {
             ...card(camp),
             handsSheetUrl: camp.hands_sheet_url ?? null,
@@ -665,11 +678,15 @@ export class CampaignService {
                     vipDays: w.vip_days,
                     isActive: w.is_active,
                     sortOrder: w.sort_order,
+                    finalRound: w.final_round,
+                    finalOneSpinPerPlayer: w.final_one_spin_per_player,
+                    finalStartedAt: w.final_started_at,
+                    phase: w.final_started_at ? 'FINAL' : 'NORMAL',
                     stakes: w.stakes.map((s) => ({ stake: s.code, handsPerSpin: s.hands_per_spin, sortOrder: s.sort_order })),
                     oddsMode: p?.oddsMode ?? 'QUANTITY',
                     totalPrizes: (p?.prizes ?? []).reduce((a, x) => a + x.qtyTotal, 0),
                     totalRemaining: (p?.prizes ?? []).reduce((a, x) => a + x.qtyRemaining, 0),
-                    prizes: p?.prizes ?? [],
+                    prizes: (p?.prizes ?? []).map((x) => ({ ...x, limitGroup: groups.get(`${w.id}:${x.code}`) ?? null })),
                 };
             }),
         };
@@ -716,11 +733,32 @@ export class CampaignService {
         if (dto.name !== undefined) patch.name = dto.name.trim();
         if (dto.vipDays !== undefined) patch.vip_days = dto.vipDays;
         if (dto.sortOrder !== undefined) patch.sort_order = dto.sortOrder;
+        if (dto.finalOneSpinPerPlayer !== undefined) patch.final_one_spin_per_player = dto.finalOneSpinPerPlayer;
+        if (dto.finalRound !== undefined) {
+            patch.final_round = dto.finalRound;
+            // ปิดรอบสุดท้าย = เริ่มนับใหม่ (เปิดอีกครั้งจะเข้ารอบสุดท้ายเมื่อทุกรางวัลเหลือ ≤ 1 อีกที)
+            if (!dto.finalRound) patch.final_started_at = null;
+        }
         if (!Object.keys(patch).length) throw new AppError(400, 'NOTHING_TO_UPDATE');
         const row = must(
-            await this.sb.db.from('ld_wheels').update(patch).eq('id', wheel.id).select('code, name, vip_days, is_active, sort_order').single(),
-        ) as { code: string; name: string; vip_days: number; is_active: boolean; sort_order: number };
-        return { campaign: camp.code, wheel: row.code, isActive: row.is_active, name: row.name, vipDays: row.vip_days, sortOrder: row.sort_order };
+            await this.sb.db
+                .from('ld_wheels')
+                .update(patch)
+                .eq('id', wheel.id)
+                .select('code, name, vip_days, is_active, sort_order, final_round, final_one_spin_per_player, final_started_at')
+                .single(),
+        ) as WheelRow;
+        return {
+            campaign: camp.code,
+            wheel: row.code,
+            isActive: row.is_active,
+            name: row.name,
+            vipDays: row.vip_days,
+            sortOrder: row.sort_order,
+            finalRound: row.final_round,
+            finalOneSpinPerPlayer: row.final_one_spin_per_player,
+            finalStartedAt: row.final_started_at,
+        };
     }
 
     async createStake(adminId: string, code: string, wheelCode: string, dto: CreateStakeDto) {
@@ -795,6 +833,7 @@ export class CampaignService {
             qty_total: dto.qty,
             qty_remaining: dto.qty,
             weight_bp: 0,
+            limit_group: dto.limitGroup?.trim().toUpperCase() || null,
             sort_order: dto.sortOrder ?? nextSort(existing.map((p) => p.sort_order)),
         });
         if (error?.code === '23505') throw new AppError(409, 'PRIZE_ALREADY_EXISTS', { code: prizeCode });
@@ -815,6 +854,7 @@ export class CampaignService {
         if (dto.imageUrl !== undefined) patch.image_url = dto.imageUrl.trim() || null;
         if (dto.sortOrder !== undefined) patch.sort_order = dto.sortOrder;
         if (dto.isActive !== undefined) patch.is_active = dto.isActive;
+        if (dto.limitGroup !== undefined) patch.limit_group = dto.limitGroup.trim().toUpperCase() || null;
         if (dto.valueLak !== undefined) {
             if (await this.prizeWon(prize.id)) throw new AppError(409, 'PRIZE_ALREADY_WON', { code: prize.code });
             patch.value_lak = dto.valueLak;
@@ -911,11 +951,18 @@ export class CampaignService {
             const fromHands = stakes.reduce((a, s) => a + s.spinsEarned, 0);
             const adjusted = adjRows.filter((a) => a.wheel_id === w.id).reduce((a, r) => a + r.delta, 0);
             const used = spinRows.filter((s) => s.wheel_code === w.code).length;
+            const finalSpinUsed =
+                !!w.final_started_at &&
+                w.final_one_spin_per_player &&
+                spinRows.some((s) => s.wheel_code === w.code && s.spun_at >= w.final_started_at!);
             return {
                 code: w.code,
                 name: w.name,
                 vipDays: w.vip_days,
                 isOpen: w.is_active,
+                ...finalInfo(w),
+                /** รอบสุดท้าย (หมุนได้คนละ 1 ครั้ง): ผู้เล่นคนนี้ใช้ครั้งนั้นไปแล้ว */
+                finalSpinUsed,
                 spinsFromHands: fromHands,
                 adjusted,
                 used,
@@ -1001,7 +1048,7 @@ export class CampaignService {
         const rows = must(
             await this.sb.db
                 .from('ld_wheels')
-                .select('id, code, name, vip_days, sort_order, is_active, stakes:ld_wheel_stakes(id, code, hands_per_spin, sort_order)')
+                .select('id, code, name, vip_days, sort_order, is_active, final_round, final_one_spin_per_player, final_started_at, stakes:ld_wheel_stakes(id, code, hands_per_spin, sort_order)')
                 .eq('campaign_id', campaignId)
                 .order('sort_order'),
         ) as WheelRow[];
@@ -1136,6 +1183,16 @@ function mapSpin(r: SpinListRow) {
         deliveredBy: r.delivered_by,
         deliveredAt: r.delivered_at,
         note: r.note,
+    };
+}
+
+/** รอบสุดท้าย — ให้หน้าเว็บโชว์ "ຮອບສຸດທ້າຍ" */
+function finalInfo(w: WheelRow) {
+    return {
+        finalRound: w.final_round,
+        phase: w.final_started_at ? 'FINAL' : 'NORMAL',
+        finalStartedAt: w.final_started_at,
+        finalOneSpinPerPlayer: w.final_round ? w.final_one_spin_per_player : undefined,
     };
 }
 
