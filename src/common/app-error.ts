@@ -32,6 +32,8 @@ const RPC_ERRORS: Record<string, number> = {
   HANDS_PER_SPIN_INVALID: 400,
   PRIZE_QTY_BELOW_GIVEN: 409,
   PRIZE_NOT_FOUND: 404,
+  FINAL_ROUND_ONE_SPIN: 403,
+  NO_ELIGIBLE_PRIZE: 403,
 };
 
 export function throwRpcError(err: { message?: string }): never {

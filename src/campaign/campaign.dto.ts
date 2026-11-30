@@ -311,6 +311,16 @@ export class UpdateWheelDto {
     @Min(0)
     @Max(1000)
     sortOrder?: number;
+
+    /** เปิด "รอบสุดท้าย": รางวัลละ 1 ชิ้นสุดท้ายถูกเก็บไว้ · ทุกรางวัลเหลือ ≤ 1 → โอกาสเท่ากันหมด */
+    @IsOptional()
+    @IsBoolean()
+    finalRound?: boolean;
+
+    /** รอบสุดท้ายหมุนได้คนละ 1 ครั้ง (ค่าเริ่มต้น true) */
+    @IsOptional()
+    @IsBoolean()
+    finalOneSpinPerPlayer?: boolean;
 }
 
 export class CreateStakeDto {
@@ -374,6 +384,12 @@ export class CreatePrizeDto {
     @Min(0)
     @Max(1000)
     sortOrder?: number;
+
+    /** กลุ่มจำกัด: รางวัลกลุ่มเดียวกัน 1 คนได้ไม่เกิน 1 ชิ้น (เช่น "BIG") · "" = ไม่จำกัด */
+    @IsOptional()
+    @IsString()
+    @Matches(/^([A-Za-z0-9_]{1,20})?$/, { message: 'limitGroup must be up to 20 letters, digits or _' })
+    limitGroup?: string;
 }
 
 /** แก้รางวัล — ส่งเฉพาะช่องที่จะเปลี่ยน · qtyDelta = เพิ่ม/ลดจำนวน (ลดได้ไม่ต่ำกว่าที่ออกไปแล้ว) */
@@ -413,4 +429,10 @@ export class UpdatePrizeDto {
     @Max(1_000_000)
     @NotEquals(0)
     qtyDelta?: number;
+
+    /** กลุ่มจำกัด: รางวัลกลุ่มเดียวกัน 1 คนได้ไม่เกิน 1 ชิ้น (เช่น "BIG") · "" = ไม่จำกัด */
+    @IsOptional()
+    @IsString()
+    @Matches(/^([A-Za-z0-9_]{1,20})?$/, { message: 'limitGroup must be up to 20 letters, digits or _' })
+    limitGroup?: string;
 }
