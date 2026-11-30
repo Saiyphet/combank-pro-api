@@ -234,6 +234,15 @@ const STAKE_RE = /^\d{1,6}[/-]\d{1,6}$/;
 const PRIZE_CODE_RE = /^[A-Za-z0-9_]{1,32}$/;
 const URL_RE = /^(https:\/\/|\/)/;
 
+/** Optional table filter. Omit for every table in the wheel; accepts 1/2 or 1-2. */
+export class LeaderboardQuery {
+    @IsOptional()
+    @IsString()
+    @MaxLength(16)
+    @Matches(STAKE_RE, { message: 'stake must look like 1/2 or 50/100' })
+    stake?: string;
+}
+
 /** สร้างโปรใหม่ (ค่าเริ่มต้น COMING_SOON = ผู้เล่น login ไม่ได้จนกว่าจะเปิด) */
 export class CreateCampaignDto {
     @Matches(CODE_RE, { message: 'code must be 1-40 of a-z 0-9 - (e.g. christmas-2026)' })

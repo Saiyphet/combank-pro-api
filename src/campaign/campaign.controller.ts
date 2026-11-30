@@ -33,6 +33,7 @@ import {
     ListCampaignPlayersQuery,
     ListCampaignSpinsQuery,
     MySpinsQuery,
+    LeaderboardQuery,
     SetHandsDto,
     UpdatePrizeDto,
     UpdateStakeDto,
@@ -78,9 +79,11 @@ export class CampaignController {
 
     @UseGuards(PlayerGuard, CampaignTokenGuard)
     @Throttle({ default: { limit: 30, ttl: 60_000 } })
+    // GET ?stake=1/2: rank only hands at that table; omit for the whole wheel.
+    // Response: { rows: top 20, me: own rank or null, stake: selected or null, stakes: available tables }.
     @Get(':code/wheels/:wheel/leaderboard')
-    leaderboard(@CurrentUser() user: JwtPayload, @Param(CODE) code: string, @Param('wheel') wheel: string) {
-        return this.campaigns.tierStandings(user.sub, code, wheel);
+    leaderboard(@CurrentUser() user: JwtPayload, @Param(CODE) code: string, @Param('wheel') wheel: string, @Query() q: LeaderboardQuery) {
+        return this.campaigns.tierStandings(user.sub, code, wheel, q.stake);
     }
 
     /** ประวัติรางวัลของตัวเอง (เห็นเฉพาะของตัวเอง — ระบุตัวจาก token) ?wheel=&page=&limit= */

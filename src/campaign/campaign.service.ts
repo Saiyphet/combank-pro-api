@@ -170,9 +170,13 @@ export class CampaignService {
         };
     }
 
-    async tierStandings(playerId: string, code: string, wheelCode: string) {
+    async tierStandings(playerId: string, code: string, wheelCode: string, stake?: string) {
         const wheel = await this.wheel(await this.campaign(code), wheelCode);
-        const stakes = wheel.stakes.map(stake => stake.id);
+        const selected = stake ? normStake(stake) : null;
+        const tables = selected ? wheel.stakes.filter(table => table.code === selected) : wheel.stakes;
+        if (selected && !tables.length) throw new AppError(404, 'STAKE_NOT_FOUND');
+        // Filter before aggregating and ranking, so players outside the overall top 20 can still lead a table.
+        const stakes = tables.map(table => table.id);
         type Hand = { player_id: string; hands: number; player: { display_name: string } };
         const hands = stakes.length ? await fetchAll<Hand>((from, to) =>
             this.sb.db.from('ld_player_hands')
@@ -196,7 +200,10 @@ export class CampaignService {
             if (!i || player.hands !== sorted[i - 1].hands) rank = i + 1;
             return { rank, name: player.name, hands: player.hands, isMe: player.id === playerId };
         });
-        return { rows: ranked.slice(0, 20), me: ranked.find(row => row.isMe) ?? null };
+        return {
+            rows: ranked.slice(0, 20), me: ranked.find(row => row.isMe) ?? null,
+            stake: selected, stakes: wheel.stakes.map(table => table.code),
+        };
     }
 
     /**
