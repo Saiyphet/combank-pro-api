@@ -120,6 +120,9 @@ interface PlayerRef {
     clubCodes: string[];
 }
 
+/** รายชื่อผู้ได้รางวัลที่ผู้เล่นดูได้ (ล่าสุด) */
+const WINNERS_SHOWN = 20;
+
 @Injectable()
 export class CampaignService {
     constructor(private readonly sb: SupabaseService) { }
@@ -162,6 +165,8 @@ export class CampaignService {
                         valueLak: p.value_lak,
                         imageUrl: p.image_url,
                         vipDays: w.vip_days,
+                        /** จำนวนทั้งหมดของรางวัลนี้ (ค่าคงที่ ไม่นับลงตามการหมุน) */
+                        qtyTotal: p.qty_total,
                         // ไม่ส่งจำนวนที่เหลือ / ออกแล้ว / % ของแต่ละรางวัล (กันผู้เล่นเก็บสิทธิ์ไว้หมุนตอนรางวัลเล็กหมด)
                         // ยอดรวมของวงอยู่ที่ totalPrizes / totalRemaining
                     })),
@@ -189,9 +194,7 @@ export class CampaignService {
             const player = players.get(row.player_id);
             if (player) player.hands += Number(row.hands);
             else {
-                const letters = Array.from((row.player.display_name || '').trim().split(/\s+/u)[0]);
-                const name = letters.slice(0, letters.length > 3 ? 2 : 1).join('') + '***';
-                players.set(row.player_id, { id: row.player_id, name, hands: Number(row.hands) });
+                players.set(row.player_id, { id: row.player_id, name: maskName(row.player.display_name), hands: Number(row.hands) });
             }
         }
         const sorted = [...players.values()].sort((a, b) => b.hands - a.hands || a.id.localeCompare(b.id));
@@ -207,33 +210,39 @@ export class CampaignService {
     }
 
     /**
-     * ผู้ได้รางวัลล่าสุด (ทุกคน) สำหรับโชว์บนหน้าเว็บ — ชื่อ + X-Poker ID เต็ม · ไม่บอก club
+     * ผู้ได้รางวัลล่าสุด (ทุกคน) สำหรับโชว์บนหน้าเว็บ — ชื่อและ X-Poker ID ของคนอื่นถูกปิดบางส่วน · ไม่บอก club
      * ไม่รวมรายการที่ admin ยกเลิก · isMe = รายการของผู้เล่นที่เรียกเอง
+     * ดูได้แค่ 20 รายการล่าสุด (WINNERS_SHOWN) — กันนับย้อนหลังจนรู้ว่ารางวัลไหนเหลือเท่าไร
      */
     async winners(playerId: string, code: string, q: WinnersQuery) {
         const camp = await this.playerCampaign(code);
         let query = this.sb.db
             .from('ld_wheel_spin_list')
-            .select('spin_id, player_id, wheel_code, wheel_name, xpoker_player_id, display_name, prize_code, prize_type, prize_name, prize_value_lak, vip_days, spun_at', { count: 'exact' })
+            .select('spin_id, player_id, wheel_code, wheel_name, xpoker_player_id, display_name, prize_code, prize_type, prize_name, prize_value_lak, vip_days, spun_at')
             .eq('campaign_code', camp.code)
             .neq('fulfillment_status', 'CANCELLED');
         if (q.wheel) query = query.eq('wheel_code', q.wheel.trim().toLowerCase());
-        if (q.minValueLak) query = query.gte('prize_value_lak', q.minValueLak);
-        const from = (q.page - 1) * q.limit;
-        const { data, error, count } = await query
-            .order('spun_at', { ascending: false })
-            .range(from, from + q.limit - 1);
+        const { data, error } = await query.order('spun_at', { ascending: false }).limit(WINNERS_SHOWN);
         if (error) throw error;
+
+        // กรองและแบ่งหน้าภายใน 20 รายการล่าสุดเท่านั้น — ตัวกรองใด ๆ ก็ดูรายการเก่ากว่านั้นไม่ได้
+        const min = q.minValueLak;
+        const latest = (data ?? []) as SpinListRow[];
+        const shown = min ? latest.filter((r) => Number(r.prize_value_lak ?? 0) >= min) : latest;
+        const from = (q.page - 1) * q.limit;
 
         return {
             campaign: camp.code,
-            total: count ?? 0,
+            total: shown.length,
             page: q.page,
             limit: q.limit,
-            items: ((data ?? []) as SpinListRow[]).map((r) => ({
+            items: shown.slice(from, from + q.limit).map((r) => ({
                 wheel: r.wheel_code,
                 wheelName: r.wheel_name,
-                player: { displayName: r.display_name, xpokerPlayerId: r.xpoker_player_id },
+                // ปิดชื่อและ ID ของคนอื่น (เหมือนกระดานอันดับ) · รายการของตัวเองเห็นเต็ม
+                player: r.player_id === playerId
+                    ? { displayName: r.display_name, xpokerPlayerId: r.xpoker_player_id }
+                    : { displayName: maskName(r.display_name), xpokerPlayerId: maskId(r.xpoker_player_id) },
                 isMe: r.player_id === playerId,
                 prize: { code: r.prize_code, type: r.prize_type, name: r.prize_name, valueLak: r.prize_value_lak },
                 vipDays: r.vip_days,
@@ -1231,6 +1240,18 @@ function finalInfo(w: WheelRow) {
         finalStartedAt: w.final_started_at,
         finalOneSpinPerPlayer: w.final_round ? w.final_one_spin_per_player : undefined,
     };
+}
+
+/** "Test Player" → "Te***" (ตัวอักษร 1–2 ตัวแรกของคำแรก) — ใช้ทั้งกระดานอันดับและรายชื่อผู้ได้รางวัล */
+export function maskName(name: string | null | undefined) {
+    const letters = Array.from((name || '').trim().split(/\s+/u)[0]);
+    return letters.slice(0, letters.length > 3 ? 2 : 1).join('') + '***';
+}
+
+/** "4346467" → "43***67" · ID ไม่เกิน 6 ตัว เหลือแค่ 2 ตัวแรก ("10001" → "10***") */
+export function maskId(id: string | null | undefined) {
+    const s = String(id || '');
+    return s.length > 6 ? `${s.slice(0, 2)}***${s.slice(-2)}` : `${s.slice(0, 2)}***`;
 }
 
 function normStake(s: string) {

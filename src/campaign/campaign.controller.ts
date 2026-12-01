@@ -70,7 +70,7 @@ export class CampaignController {
         return this.campaigns.myStatus(user.sub, code);
     }
 
-    /** ผู้ได้รางวัลล่าสุด (ทุกคน, ID ถูกปิดบางส่วน) ?wheel=&minValueLak=&page=&limit= (สูงสุด 50) */
+    /** ผู้ได้รางวัล 20 รายการล่าสุด (ชื่อและ ID ของคนอื่นถูกปิดบางส่วน) ?wheel=&minValueLak=&page=&limit= */
     @UseGuards(PlayerGuard, CampaignTokenGuard)
     @Get(':code/winners')
     winners(@CurrentUser() user: JwtPayload, @Param(CODE) code: string, @Query() q: WinnersQuery) {
