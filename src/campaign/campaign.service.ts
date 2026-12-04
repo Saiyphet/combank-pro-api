@@ -18,6 +18,7 @@ import {
     MySpinsQuery,
     SetHandsDto,
     WinnersQuery,
+    LeaderboardQuery,
     UpdateCampaignDto,
 } from './campaign.dto';
 
@@ -204,6 +205,77 @@ export class CampaignService {
                 spunAt: r.spun_at,
             })),
         };
+    }
+
+    /**
+     * อันดับผู้เล่นตาม hands แยกระดับโต๊ะ — ชื่อ + X-Poker ID เหมือนหน้า winners · ไม่บอก club
+     * ไม่นับ account ที่ปิด / ผู้เล่นทดสอบ TEST-% / hands = 0 · hands เท่ากันได้อันดับเดียวกัน
+     */
+    async leaderboard(playerId: string, code: string, wheelCode: string, q: LeaderboardQuery) {
+        const camp = await this.playerCampaign(code);
+        const w = await this.wheel(camp, wheelCode);
+        let stakes = w.stakes;
+        if (q.stake) {
+            stakes = stakes.filter((s) => s.code === q.stake!.trim());
+            if (!stakes.length) throw new AppError(404, 'STAKE_NOT_FOUND', { stake: q.stake });
+        }
+        const PLAYER = 'player:ld_players!inner(display_name, xpoker_player_id, is_active)';
+        // ตัวกรองเดียวกันทุก query: account เปิดอยู่, ไม่ใช่ TEST, มี hands
+        const base = (select: string, stakeId: string, opts?: { count: 'exact'; head?: boolean }) =>
+            this.sb.db
+                .from('ld_player_hands')
+                .select(select, opts)
+                .eq('stake_id', stakeId)
+                .gt('hands', 0)
+                .eq('player.is_active', true)
+                .not('player.xpoker_player_id', 'like', 'TEST-%');
+        const countAbove = async (stakeId: string, hands: number) => {
+            const { count, error } = await base(`player_id, ${PLAYER}`, stakeId, { count: 'exact', head: true }).gt('hands', hands);
+            if (error) throw error;
+            return count ?? 0;
+        };
+
+        type Row = { player_id: string; hands: number; player: { display_name: string; xpoker_player_id: string } };
+        const result = await Promise.all(
+            stakes.map(async (st) => {
+                const page = (from: number, to: number) =>
+                    base(`player_id, hands, ${PLAYER}`, st.id)
+                        .order('hands', { ascending: false })
+                        .order('updated_at', { ascending: true })
+                        .order('player_id', { ascending: true })
+                        .range(from, to) as unknown as PromiseLike<{ data: Row[] | null; error: unknown }>;
+                // ไม่ใส่ limit = ทุกคน (ดึงทีละ 1000 จนครบ)
+                const rows = q.limit ? must(await page(0, q.limit - 1)) as Row[] : await fetchAll<Row>(page);
+                const total = q.limit
+                    ? ((await base(`player_id, ${PLAYER}`, st.id, { count: 'exact', head: true })).count ?? 0)
+                    : rows.length;
+                // อันดับแบบ 1,2,2,4 (hands เท่ากัน = อันดับเท่ากัน)
+                let rank = 0;
+                const items = rows.map((r, i) => {
+                    if (i === 0 || r.hands !== rows[i - 1].hands) rank = i + 1;
+                    return {
+                        rank,
+                        displayName: r.player.display_name,
+                        xpokerPlayerId: r.player.xpoker_player_id,
+                        hands: r.hands,
+                        isMe: r.player_id === playerId,
+                    };
+                });
+
+                const mine = must(
+                    await this.sb.db.from('ld_player_hands').select('hands').eq('player_id', playerId).eq('stake_id', st.id).maybeSingle(),
+                ) as { hands: number } | null;
+                const myHands = mine?.hands ?? 0;
+                return {
+                    stake: st.code,
+                    handsPerSpin: st.hands_per_spin,
+                    totalPlayers: total,
+                    items,
+                    me: myHands > 0 ? { rank: (await countAbove(st.id, myHands)) + 1, hands: myHands } : { rank: null, hands: 0 },
+                };
+            }),
+        );
+        return { campaign: camp.code, wheel: w.code, wheelName: w.name, stakes: result };
     }
 
     /** ประวัติรางวัลของผู้เล่นคนนี้เท่านั้น (จาก token) — แบ่งหน้า + กรองวงได้ */

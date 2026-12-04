@@ -38,6 +38,7 @@ import {
     UpdateStakeDto,
     UpdateWheelDto,
     WinnersQuery,
+    LeaderboardQuery,
     UpdateCampaignDto,
     WheelWeightsDto,
 } from './campaign.dto';
@@ -74,6 +75,13 @@ export class CampaignController {
     @Get(':code/winners')
     winners(@CurrentUser() user: JwtPayload, @Param(CODE) code: string, @Query() q: WinnersQuery) {
         return this.campaigns.winners(user.sub, code, q);
+    }
+
+    /** อันดับ hands ต่อระดับโต๊ะ ?stake=2/4&limit=10 (ไม่ใส่ stake = ทุกระดับ) */
+    @UseGuards(PlayerGuard, CampaignTokenGuard)
+    @Get(':code/wheels/:wheel/leaderboard')
+    leaderboard(@CurrentUser() user: JwtPayload, @Param(CODE) code: string, @Param('wheel') wheel: string, @Query() q: LeaderboardQuery) {
+        return this.campaigns.leaderboard(user.sub, code, wheel, q);
     }
 
     /** ประวัติรางวัลของตัวเอง (เห็นเฉพาะของตัวเอง — ระบุตัวจาก token) ?wheel=&page=&limit= */

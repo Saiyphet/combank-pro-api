@@ -190,6 +190,21 @@ export class WinnersQuery {
     limit = 20;
 }
 
+/** อันดับ hands ต่อระดับโต๊ะ — ?stake=2/4 (ไม่ใส่ = ทุกระดับ) &limit= (ไม่ใส่ = ทุกคน) */
+export class LeaderboardQuery {
+    @IsOptional()
+    @IsString()
+    @MaxLength(16)
+    stake?: string;
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    @Max(1000)
+    limit?: number;
+}
+
 /** ประวัติรางวัลของผู้เล่นเอง */
 export class MySpinsQuery extends PageQuery {
     @IsOptional()
