@@ -35,7 +35,7 @@ export class AdminService {
     const admin = must(
       await this.sb.db
         .from('ld_admins')
-        .select('id, username, password_hash, role, is_active, club:ld_clubs(code, name)')
+        .select('*, club:ld_clubs(code, name)') // * = ดูเหตุผลใน AdminGuard
         // ไม่สนตัวพิมพ์ (admin เก่าบางคนอาจสร้างด้วยตัวใหญ่)
         .ilike('username', dto.username.trim().replace(/[\\%_]/g, (c) => '\\' + c))
         .limit(1)
@@ -46,6 +46,7 @@ export class AdminService {
       password_hash: string;
       role: string;
       is_active: boolean;
+      must_change_password?: boolean;
       club: { code: string; name: string } | null;
     } | null;
 
@@ -66,6 +67,8 @@ export class AdminService {
         username: admin.username,
         role: admin.role,
         club: admin.club ? { code: admin.club.code.toUpperCase(), name: admin.club.name } : null,
+        /** true = ต้องตั้งรหัสใหม่ก่อน (route อื่นตอบ 403 PASSWORD_CHANGE_REQUIRED) */
+        mustChangePassword: !!admin.must_change_password,
       },
     };
   }
@@ -383,19 +386,24 @@ export class AdminService {
     }
   }
 
-  /** SUPER / STAFF — รหัสใหม่ SUPER/STAFF ดูย้อนหลังได้ (admin club ดูไม่ได้) */
+  /**
+   * ออกรหัสใหม่ให้ผู้เล่น (ผู้เล่นต้องตั้งรหัสเองตอน login ครั้งแรก)
+   *   SUPER / STAFF → ทุกคน · รหัสใหม่ admin club ดูย้อนหลังไม่ได้
+   *   ADMIN         → เฉพาะผู้เล่นที่ผูกกับ club ตัวเอง (playerRow = 404 ถ้าไม่ใช่) · admin club ดูย้อนหลังได้
+   * บันทึกใน ld_password_views ก่อนเปลี่ยน เพราะคน reset เห็นรหัสใหม่ — บันทึกไม่ได้ = ไม่ reset
+   */
   async resetPassword(id: string, actor: AdminActor) {
-    requireManager(actor);
     const row = await this.playerRow(id, actor);
     const password = generatePassword();
     const enc = passwordVault.encrypt(password);
+    must(await this.sb.db.from('ld_password_views').insert({ admin_id: actor.id, player_id: id }).select('id'));
     must(
       await this.sb.db
         .from('ld_players')
         .update({
           password_hash: await bcrypt.hash(password, 10),
           password_enc: enc,
-          password_scope: enc ? 'SUPER' : null,
+          password_scope: enc ? (isManager(actor) ? 'SUPER' : 'CLUB') : null,
           password_changed_at: null,
         })
         .eq('id', id)
@@ -407,7 +415,7 @@ export class AdminService {
   /**
    * เปิดดูรหัสของผู้เล่น (บันทึกทุกครั้งว่าใครดู)
    *   SUPER / STAFF → รหัสที่ระบบออกให้ / ที่ SUPER-STAFF reset
-   *   ADMIN         → ผู้เล่นที่ผูกกับ club ตัวเอง และเฉพาะรหัสตอนสร้าง account
+   *   ADMIN         → ผู้เล่นที่ผูกกับ club ตัวเอง และเฉพาะรหัสตอนสร้าง account หรือที่ admin club reset
    *   ลูกค้าเปลี่ยนรหัสเองแล้ว → ไม่มีใครดูได้ (404 PASSWORD_NOT_AVAILABLE)
    */
   async viewPassword(id: string, actor: AdminActor) {
@@ -616,6 +624,8 @@ function toAdminPlayer(r: PlayerRow, actor?: AdminActor) {
       club: actor.club,
       clubs: actor.club ? [actor.club] : [],
       passwordAvailable: passwordAvailable(r, actor),
+      /** หน้าเว็บโชว์ปุ่ม reset ให้ admin club เมื่อ API รองรับ */
+      canResetPassword: true,
       passwordChangedByPlayer: !!r.password_changed_at,
       spinStatus: r.spin_status,
       spun: r.spin_status !== 'NOT_SPUN',

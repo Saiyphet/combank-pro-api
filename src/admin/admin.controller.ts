@@ -37,7 +37,7 @@ export class AdminController {
     return this.admin.login(dto);
   }
 
-  // ---- admin ประจำ club (ADMIN) ใช้ได้แค่: clubs, รายชื่อ/ดูผู้เล่น, ดูรหัส — เฉพาะ club ตัวเอง ----
+  // ---- admin ประจำ club (ADMIN) ใช้ได้แค่: clubs, รายชื่อ/ดูผู้เล่น, ดู/reset รหัส — เฉพาะ club ตัวเอง ----
 
   @UseGuards(AdminGuard)
   @ClubAdminAllowed()
@@ -93,15 +93,16 @@ export class AdminController {
     return this.admin.removeClub(id, club, actor);
   }
 
-  /** SUPER / STAFF */
+  /** SUPER / STAFF ทุกคน · admin club เฉพาะผู้เล่นที่ผูกกับ club ตัวเอง — บันทึกทุกครั้ง */
   @UseGuards(AdminGuard)
+  @ClubAdminAllowed()
   @Post('players/:id/reset-password')
   @HttpCode(200)
   resetPassword(@CurrentAdmin() actor: AdminActor, @Param('id', ParseUUIDPipe) id: string) {
     return this.admin.resetPassword(id, actor);
   }
 
-  /** ดูรหัส: SUPER / STAFF ทุกคน · admin club เฉพาะผู้เล่นที่ผูกกับ club ตัวเอง (รหัสตอนสร้าง account) — บันทึกทุกครั้ง */
+  /** ดูรหัส: SUPER / STAFF ทุกคน · admin club เฉพาะผู้เล่นที่ผูกกับ club ตัวเอง (รหัสตอนสร้าง account / ที่ admin club reset) — บันทึกทุกครั้ง */
   @UseGuards(AdminGuard)
   @ClubAdminAllowed()
   @Get('players/:id/password')

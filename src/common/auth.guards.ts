@@ -18,7 +18,7 @@ export interface JwtPayload {
 export const forcePasswordChange = () =>
   ['true', '1', 'yes'].includes((process.env.FORCE_PASSWORD_CHANGE ?? '').trim().toLowerCase());
 
-/** route ที่ player ใช้ได้แม้ยังไม่ได้เปลี่ยนรหัส (POST /me/password) */
+/** route ที่ใช้ได้แม้ยังไม่ได้เปลี่ยนรหัส (player: POST /me/password · admin: POST /admin/me/password) */
 export const ALLOW_PASSWORD_CHANGE_PENDING = 'allowPasswordChangePending';
 export const AllowPasswordChangePending = () => SetMetadata(ALLOW_PASSWORD_CHANGE_PENDING, true);
 
@@ -103,7 +103,8 @@ export class AdminGuard implements CanActivate {
     const req = ctx.switchToHttp().getRequest();
     const { data, error } = await this.sb.db
       .from('ld_admins')
-      .select('id, username, role, is_active, club_id, club:ld_clubs(code, name)')
+      // * = ถ้ายังไม่ได้รัน supabase/admin_first_password.sql (ไม่มี must_change_password) admin เดิมยังใช้งานได้
+      .select('*, club:ld_clubs(code, name)')
       .eq('id', req.user.sub)
       .maybeSingle();
     if (error) throw error;
@@ -119,6 +120,15 @@ export class AdminGuard implements CanActivate {
       club: club ? { code: club.code.toUpperCase(), name: club.name } : null,
     };
     req.admin = actor;
+
+    // ยังใช้รหัสที่ SUPER ออกให้ → ต้องตั้งรหัสเองก่อนใช้ route อื่น (เช็คทุก request ไม่ขึ้นกับ token)
+    if (data.must_change_password) {
+      const allowed = this.reflector.getAllAndOverride<boolean>(ALLOW_PASSWORD_CHANGE_PENDING, [
+        ctx.getHandler(),
+        ctx.getClass(),
+      ]);
+      if (!allowed) throw new AppError(403, 'PASSWORD_CHANGE_REQUIRED');
+    }
 
     if (actor.role === 'ADMIN') {
       const allowed = this.reflector.getAllAndOverride<boolean>(CLUB_ADMIN_ALLOWED, [

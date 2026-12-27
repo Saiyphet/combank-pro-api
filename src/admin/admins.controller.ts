@@ -1,7 +1,27 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
-import { AdminActor, AdminGuard, CurrentAdmin } from '../common/auth.guards';
+import { Throttle } from '@nestjs/throttler';
+import { AdminActor, AdminGuard, AllowPasswordChangePending, ClubAdminAllowed, CurrentAdmin } from '../common/auth.guards';
+import { ChangePasswordDto } from './admin.dto';
 import { CreateAdminDto, UpdateAdminDto } from './admins.dto';
 import { AdminsService } from './admins.service';
+
+/** บัญชีของตัวเอง (admin ทุก role): /api/admin/me */
+@UseGuards(AdminGuard)
+@Controller('admin/me')
+export class AdminMeController {
+    constructor(private readonly admins: AdminsService) { }
+
+    /** ตั้งรหัสใหม่เอง — ใช้ได้แม้ยังติดบังคับเปลี่ยนรหัสครั้งแรก · token เดิมใช้ต่อได้ */
+    @ClubAdminAllowed()
+    @AllowPasswordChangePending()
+    // 10 ไม่ใช่ 5: admin หลายคนอาจใช้ IP เดียวกัน และพิมพ์รหัสผิดได้
+    @Throttle({ default: { limit: 10, ttl: 15 * 60_000 } })
+    @Post('password')
+    @HttpCode(200)
+    changePassword(@CurrentAdmin() actor: AdminActor, @Body() dto: ChangePasswordDto) {
+        return this.admins.changeOwnPassword(actor, dto);
+    }
+}
 
 /** จัดการบัญชี admin (SUPER เท่านั้น): /api/admin/admins */
 @UseGuards(AdminGuard)

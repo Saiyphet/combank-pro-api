@@ -53,6 +53,7 @@ export class AdminsService {
                 role: dto.role,
                 club_id: clubId,
                 is_active: true,
+                must_change_password: true, // SUPER รู้รหัสนี้ → ให้เจ้าของตั้งใหม่ตอน login ครั้งแรก
             })
             .select(SELECT)
             .single();
@@ -97,11 +98,31 @@ export class AdminsService {
         must(
             await this.sb.db
                 .from('ld_admins')
-                .update({ password_hash: await bcrypt.hash(password, 10) })
+                // reset ของตัวเอง = เจ้าของเห็นรหัสเอง ไม่ต้องบังคับตั้งใหม่
+                .update({ password_hash: await bcrypt.hash(password, 10), must_change_password: id !== actor.id })
                 .eq('id', id)
                 .select('id'),
         );
         return { id, username: row.username, newPassword: password };
+    }
+
+    /** admin ตั้งรหัสของตัวเอง — รหัสเดิมผิด = 400 (ไม่ใช่ 401 เพราะ session ยังใช้ได้) */
+    async changeOwnPassword(actor: AdminActor, dto: { currentPassword: string; newPassword: string }) {
+        const row = must(
+            await this.sb.db.from('ld_admins').select('password_hash').eq('id', actor.id).single(),
+        ) as { password_hash: string };
+        if (!(await bcrypt.compare(dto.currentPassword, row.password_hash))) {
+            throw new AppError(400, 'CURRENT_PASSWORD_WRONG');
+        }
+        if (dto.currentPassword === dto.newPassword) throw new AppError(400, 'PASSWORD_SAME');
+        must(
+            await this.sb.db
+                .from('ld_admins')
+                .update({ password_hash: await bcrypt.hash(dto.newPassword, 10), must_change_password: false })
+                .eq('id', actor.id)
+                .select('id'),
+        );
+        return { ok: true };
     }
 
     private async row(id: string) {
