@@ -50,3 +50,10 @@ export class ImportListQuery {
     @Max(500)
     limit = 50;
 }
+export class StartRoundDto {
+    /** ชื่อรอบ (ไม่บังคับ) เช่น "Leaderboard 28/12 – 17/01" */
+    @IsOptional()
+    @IsString()
+    @MaxLength(100)
+    label?: string;
+}

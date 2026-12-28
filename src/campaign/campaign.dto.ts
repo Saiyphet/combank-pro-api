@@ -190,7 +190,7 @@ export class WinnersQuery {
     limit = 20;
 }
 
-/** อันดับ hands ต่อระดับโต๊ะ — ?stake=2/4 (ไม่ใส่ = ทุกระดับ) &limit= (ไม่ใส่ = ทุกคน) */
+/** อันดับ hands ต่อระดับโต๊ะ — ?stake=2/4 (ไม่ใส่ = ทุกระดับ) &limit= (ไม่ใส่ = ทุกคน) &round= (ไม่ใส่ = รอบปัจจุบัน) */
 export class LeaderboardQuery {
     @IsOptional()
     @IsString()
@@ -203,6 +203,14 @@ export class LeaderboardQuery {
     @Min(1)
     @Max(1000)
     limit?: number;
+
+    /** รอบที่จะดู (ไม่ใส่ = รอบปัจจุบัน) เช่น 1 = leaderboard เก่า */
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    @Max(100)
+    round?: number;
 }
 
 /** ประวัติรางวัลของผู้เล่นเอง */

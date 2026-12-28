@@ -26,6 +26,8 @@ interface ImportRow {
     sheet_url: string | null;
     content_hash: string;
     status: 'PREVIEW' | 'APPLIED' | 'REVERTED';
+    mode: ImportMode;
+    round?: { round_no: number } | null;
     summary: Record<string, unknown>;
     created_at: string;
     applied_at: string | null;
@@ -41,7 +43,11 @@ export interface PreviewInput {
     source: 'FILE' | 'GSHEET';
     sheetUrl?: string | null;
     jumpThreshold?: number;
+    /** TOTAL = ยอดในไฟล์คือยอดรวม (แบบเดิม) · ROUND = ยอดในไฟล์คือ hands ของรอบปัจจุบัน (leaderboard ใหม่ในแอป) */
+    mode?: ImportMode;
 }
+
+export type ImportMode = 'TOTAL' | 'ROUND';
 
 /**
  * Import hands (SUPER เท่านั้น) — ยอดสะสมจาก LD = ตั้งเป็นยอดรวม (SET)
@@ -63,9 +69,16 @@ export class ImportsService {
         const errors: ImportIssue[] = [...parsed.errors];
         const warnings: ImportIssue[] = [];
         const jump = input.jumpThreshold ?? 2000;
+        const mode: ImportMode = input.mode ?? 'TOTAL';
 
-        // ผู้เล่น + hands ปัจจุบัน
-        const [players, current] = await Promise.all([
+        // โปรที่แบ่งรอบแล้ว ใช้ได้แค่ import แบบรอบ (กันเอายอดรอบใหม่ไปทับยอดรวม)
+        const round = await this.currentRound(camp.id);
+        if (mode === 'TOTAL' && round) {
+            throw new AppError(409, 'USE_ROUND_IMPORT', { message: `โปรนี้แบ่งรอบแล้ว (รอบ ${round.round_no}) — ใช้ import แบบรอบ` });
+        }
+
+        // ผู้เล่น + hands ปัจจุบัน (รวม) + hands ของรอบปัจจุบัน
+        const [players, current, roundRows] = await Promise.all([
             fetchAll<{ id: string; xpoker_player_id: string; display_name: string; is_active: boolean }>((from, to) =>
                 this.sb.db.from('ld_players').select('id, xpoker_player_id, display_name, is_active').order('id').range(from, to),
             ),
@@ -78,23 +91,37 @@ export class ImportsService {
                     .order('stake_id')
                     .range(from, to),
             ),
+            mode === 'ROUND' && round
+                ? fetchAll<{ player_id: string; stake_id: string; hands: number }>((from, to) =>
+                    this.sb.db
+                        .from('ld_round_hands')
+                        .select('player_id, stake_id, hands')
+                        .eq('round_id', round.id)
+                        .order('player_id')
+                        .order('stake_id')
+                        .range(from, to),
+                )
+                : Promise.resolve([] as { player_id: string; stake_id: string; hands: number }[]),
         ]);
         const playerBy = new Map(players.map((p) => [p.xpoker_player_id.toLowerCase(), p]));
-        const handsBy = new Map(current.map((h) => [`${h.player_id}|${h.stake_id}`, h.hands]));
+        const totalBy = new Map(current.map((h) => [`${h.player_id}|${h.stake_id}`, h.hands]));
+        // ยอดที่ใช้เทียบกับไฟล์: TOTAL = ยอดรวม · ROUND = ยอดของรอบนี้ (ยังไม่เคยแบ่งรอบ = 0 ทุกคน)
+        const handsBy = mode === 'ROUND' ? new Map(roundRows.map((h) => [`${h.player_id}|${h.stake_id}`, h.hands])) : totalBy;
 
-        const changes: (ParsedEntry & { playerId: string | null; oldHands: number })[] = [];
+        const changes: (ParsedEntry & { playerId: string | null; oldHands: number; oldTotal: number; newTotal: number })[] = [];
         const newAccounts = new Map<string, { xpokerPlayerId: string; name: string | null; sheet: string; row: number }>();
         let unchanged = 0;
 
         for (const e of parsed.entries) {
             const p = playerBy.get(e.xpokerPlayerId.toLowerCase());
             const old = p ? handsBy.get(`${p.id}|${e.stake.id}`) ?? 0 : 0;
+            const oldTotal = p ? totalBy.get(`${p.id}|${e.stake.id}`) ?? 0 : 0;
 
             if (p && old > e.hands) {
                 errors.push({
                     sheet: e.sheet, row: e.row, column: 'hands', code: 'HANDS_DECREASED', xpokerPlayerId: e.xpokerPlayerId,
                     value: e.hands,
-                    message: `hands ลดลงจาก ${old.toLocaleString()} เป็น ${e.hands.toLocaleString()} (ยอดสะสมไม่ควรลด — ตรวจว่าอ่าน LD ถูกไหม)`,
+                    message: `hands${mode === 'ROUND' ? 'รอบนี้' : ''} ลดลงจาก ${old.toLocaleString()} เป็น ${e.hands.toLocaleString()} (ยอดสะสมไม่ควรลด — ตรวจว่าอ่าน LD ถูกไหม)`,
                 });
                 continue;
             }
@@ -115,7 +142,7 @@ export class ImportsService {
                     message: `hands เพิ่ม ${(e.hands - old).toLocaleString()} จากรอบก่อน (${old.toLocaleString()} → ${e.hands.toLocaleString()}) — ตรวจว่าอ่าน LD ถูกไหม`,
                 });
             }
-            changes.push({ ...e, playerId: p?.id ?? null, oldHands: old });
+            changes.push({ ...e, playerId: p?.id ?? null, oldHands: old, oldTotal, newTotal: oldTotal - old + e.hands });
         }
 
         // account ใหม่ที่ ID คล้าย ID เดิม / ชื่อซ้ำกับ ID อื่น → เตือน (กันพิมพ์ ID ผิดหลักเดียว) — ไม่บล็อก
@@ -135,7 +162,7 @@ export class ImportsService {
                 parsed.entries
                     .map((e) => `${e.stake.code}|${e.xpokerPlayerId.toLowerCase()}|${e.hands}`)
                     .sort()
-                    .join('\n'),
+                    .join('\n') + (mode === 'ROUND' ? `\nROUND|${round?.id ?? 'new'}` : ''),
             )
             .digest('hex');
 
@@ -160,6 +187,10 @@ export class ImportsService {
         }
 
         const summary = {
+            mode,
+            // ROUND: รอบที่จะบันทึก (ยังไม่เคยแบ่งรอบ = ยืนยันแล้วระบบเก็บยอดตอนนี้เป็นรอบ 1 และเปิดรอบ 2 ให้)
+            roundNo: mode === 'ROUND' ? round?.round_no ?? 2 : null,
+            startsNewRound: mode === 'ROUND' && !round,
             sheets: parsed.sheets,
             ignoredSheets: parsed.ignoredSheets,
             rows: parsed.entries.length,
@@ -189,6 +220,8 @@ export class ImportsService {
                     file_name: input.fileName,
                     sheet_url: input.sheetUrl ?? null,
                     content_hash: contentHash,
+                    mode,
+                    round_id: mode === 'ROUND' ? round?.id ?? null : null,
                     summary,
                     created_by: actor.id,
                 })
@@ -229,13 +262,16 @@ export class ImportsService {
                 name: c.name,
                 oldHands: c.oldHands,
                 hands: c.hands,
+                // ยอดรวมทุกรอบ ก่อน → หลัง (ใช้คิดสิทธิ์) · TOTAL = เท่ากับ oldHands → hands
+                oldTotalHands: c.oldTotal,
+                totalHands: c.newTotal,
                 newAccount: !c.playerId,
             })),
         };
     }
 
     /** ดึงไฟล์จาก Google Sheet (ต้องแชร์ "Anyone with the link → Viewer") แล้ว preview */
-    async previewGoogleSheet(actor: AdminActor, code: string, url: string | undefined, remember: boolean, jumpThreshold?: number) {
+    async previewGoogleSheet(actor: AdminActor, code: string, url: string | undefined, remember: boolean, jumpThreshold?: number, mode: ImportMode = 'TOTAL') {
         requireSuper(actor);
         const camp = await this.campaign(code);
         const sheetUrl = (url ?? camp.hands_sheet_url ?? '').trim();
@@ -247,7 +283,7 @@ export class ImportsService {
         if (remember && sheetUrl !== camp.hands_sheet_url) {
             must(await this.sb.db.from('ld_campaigns').update({ hands_sheet_url: sheetUrl }).eq('id', camp.id).select('id'));
         }
-        return this.preview(actor, code, { buffer, fileName: 'Google Sheet', source: 'GSHEET', sheetUrl, jumpThreshold });
+        return this.preview(actor, code, { buffer, fileName: 'Google Sheet', source: 'GSHEET', sheetUrl, jumpThreshold, mode });
     }
 
     // ---------------- confirm ----------------
@@ -381,6 +417,60 @@ export class ImportsService {
         return { importId: imp.id, status: 'REVERTED', ...(data as Record<string, unknown>) };
     }
 
+    // ---------------- rounds ----------------
+    /** รายการรอบของโปร + จำนวนผู้เล่นที่มี hands ในแต่ละรอบ */
+    async rounds(actor: AdminActor, code: string) {
+        requireSuper(actor);
+        const camp = await this.campaign(code);
+        const rows = must(
+            await this.sb.db
+                .from('ld_hand_rounds')
+                .select('id, round_no, label, started_at, starter:ld_admins(username)')
+                .eq('campaign_id', camp.id)
+                .order('round_no'),
+        ) as unknown as { id: string; round_no: number; label: string | null; started_at: string; starter: { username: string } | null }[];
+        const counts = await Promise.all(
+            rows.map(async (r) => {
+                const { count, error } = await this.sb.db
+                    .from('ld_round_hands').select('player_id', { count: 'exact', head: true }).eq('round_id', r.id).gt('hands', 0);
+                if (error) throw error;
+                return count ?? 0;
+            }),
+        );
+        return {
+            campaign: camp.code,
+            currentRound: rows.at(-1)?.round_no ?? null,
+            items: rows.map((r, i) => ({
+                roundNo: r.round_no,
+                label: r.label,
+                startedAt: r.started_at,
+                startedBy: r.starter?.username ?? null,
+                isCurrent: i === rows.length - 1,
+                playerRows: counts[i],
+            })),
+        };
+    }
+
+    /** เปิดรอบใหม่ (ยอดรอบปัจจุบันเก็บเป็นยอดสุดท้าย) — ยังไม่เคยแบ่งรอบ: hands ตอนนี้ = รอบ 1, เปิดรอบ 2 */
+    async startRound(actor: AdminActor, code: string, label?: string) {
+        requireSuper(actor);
+        const camp = await this.campaign(code);
+        const { data, error } = await this.sb.db.rpc('ld_start_hand_round', {
+            p_campaign_id: camp.id,
+            p_admin_id: actor.id,
+            p_label: label?.trim() || null,
+        });
+        if (error) throw importRpcError(error);
+        return data as { roundNo: number };
+    }
+
+    private async currentRound(campaignId: string) {
+        return must(
+            await this.sb.db.from('ld_hand_rounds').select('id, round_no').eq('campaign_id', campaignId)
+                .order('round_no', { ascending: false }).limit(1).maybeSingle(),
+        ) as { id: string; round_no: number } | null;
+    }
+
     // ---------------- helpers ----------------
     private async campaign(code: string) {
         const c = must(
@@ -412,7 +502,8 @@ export class ImportsService {
 }
 
 const IMPORT_SELECT =
-    'id, campaign_id, source, file_name, sheet_url, content_hash, status, summary, created_at, applied_at, reverted_at, ' +
+    'id, campaign_id, source, file_name, sheet_url, content_hash, status, mode, summary, created_at, applied_at, reverted_at, ' +
+    'round:ld_hand_rounds(round_no), ' +
     'creator:ld_admins!ld_hand_imports_created_by_fkey(username), ' +
     'applier:ld_admins!ld_hand_imports_applied_by_fkey(username), ' +
     'reverter:ld_admins!ld_hand_imports_reverted_by_fkey(username)';
@@ -424,6 +515,8 @@ function mapImport(r: ImportRow) {
         fileName: r.file_name,
         sheetUrl: r.sheet_url,
         status: r.status,
+        mode: r.mode,
+        roundNo: r.round?.round_no ?? (r.summary?.roundNo as number | null | undefined) ?? null,
         summary: r.summary,
         createdBy: r.creator?.username ?? null,
         createdAt: r.created_at,
@@ -435,12 +528,12 @@ function mapImport(r: ImportRow) {
 }
 
 /** สิทธิ์ที่เพิ่มต่อวง (คิดต่อโต๊ะ: floor(ใหม่ ÷ เกณฑ์) − floor(เดิม ÷ เกณฑ์)) */
-function spinsGained(changes: { stake: StakeRef; hands: number; oldHands: number }[], stakes: StakeRef[]) {
+function spinsGained(changes: { stake: StakeRef; oldTotal: number; newTotal: number }[], stakes: StakeRef[]) {
     const out: Record<string, number> = {};
     for (const s of stakes) out[s.wheelCode] = out[s.wheelCode] ?? 0;
     for (const c of changes) {
         out[c.stake.wheelCode] +=
-            Math.floor(c.hands / c.stake.handsPerSpin) - Math.floor(c.oldHands / c.stake.handsPerSpin);
+            Math.floor(c.newTotal / c.stake.handsPerSpin) - Math.floor(c.oldTotal / c.stake.handsPerSpin);
     }
     return out;
 }
@@ -467,6 +560,8 @@ function importRpcError(error: { message: string; details?: string | null }) {
         IMPORT_NOT_FOUND: [404, 'ไม่พบ import นี้'],
         IMPORT_NOT_PREVIEW: [409, 'import นี้ยืนยันไปแล้ว หรือถูกยกเลิกแล้ว'],
         IMPORT_EXPIRED: [410, `ผลตรวจหมดอายุ (เกิน ${PREVIEW_TTL_MIN} นาที) — อัปไฟล์ใหม่`],
+        USE_ROUND_IMPORT: [409, 'โปรนี้แบ่งรอบแล้ว — ใช้ import แบบรอบ (round/preview)'],
+        IMPORT_ROUND_CHANGED: [409, 'มีการเปิดรอบใหม่ระหว่างรอยืนยัน — ไม่ได้บันทึกอะไร อัปไฟล์ใหม่'],
         IMPORT_CONFLICT: [409, 'hands ในระบบเปลี่ยนระหว่างรอยืนยัน (ยอดในระบบมากกว่าในไฟล์) — ไม่ได้บันทึกอะไร อัปไฟล์ใหม่'],
         IMPORT_PLAYER_MISSING: [409, 'สร้าง account ไม่ครบ — ไม่ได้บันทึกอะไร ลองยืนยันใหม่'],
         IMPORT_NOT_APPLIED: [409, 'import นี้ยังไม่ได้ยืนยัน หรือถูกยกเลิกไปแล้ว'],
