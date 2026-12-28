@@ -190,6 +190,29 @@ export class WinnersQuery {
     limit = 20;
 }
 
+/** อันดับ hands ต่อระดับโต๊ะ — ?stake=2/4 (ไม่ใส่ = ทุกระดับ) &limit= (ไม่ใส่ = ทุกคน) &round= (ไม่ใส่ = รอบปัจจุบัน) */
+export class LeaderboardQuery {
+    @IsOptional()
+    @IsString()
+    @MaxLength(16)
+    stake?: string;
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    @Max(1000)
+    limit?: number;
+
+    /** รอบที่จะดู (ไม่ใส่ = รอบปัจจุบัน) เช่น 1 = leaderboard เก่า */
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    @Max(100)
+    round?: number;
+}
+
 /** ประวัติรางวัลของผู้เล่นเอง */
 export class MySpinsQuery extends PageQuery {
     @IsOptional()
@@ -233,15 +256,6 @@ const CODE_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const STAKE_RE = /^\d{1,6}[/-]\d{1,6}$/;
 const PRIZE_CODE_RE = /^[A-Za-z0-9_]{1,32}$/;
 const URL_RE = /^(https:\/\/|\/)/;
-
-/** Optional table filter. Omit for every table in the wheel; accepts 1/2 or 1-2. */
-export class LeaderboardQuery {
-    @IsOptional()
-    @IsString()
-    @MaxLength(16)
-    @Matches(STAKE_RE, { message: 'stake must look like 1/2 or 50/100' })
-    stake?: string;
-}
 
 /** สร้างโปรใหม่ (ค่าเริ่มต้น COMING_SOON = ผู้เล่น login ไม่ได้จนกว่าจะเปิด) */
 export class CreateCampaignDto {

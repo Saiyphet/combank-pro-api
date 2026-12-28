@@ -77,13 +77,11 @@ export class CampaignController {
         return this.campaigns.winners(user.sub, code, q);
     }
 
+    /** อันดับ hands ต่อระดับโต๊ะ ?stake=2/4&limit=10 (ไม่ใส่ stake = ทุกระดับ) */
     @UseGuards(PlayerGuard, CampaignTokenGuard)
-    @Throttle({ default: { limit: 30, ttl: 60_000 } })
-    // GET ?stake=1/2: rank only hands at that table; omit for the whole wheel.
-    // Response: { rows: top 20, me: own rank or null, stake: selected or null, stakes: available tables }.
     @Get(':code/wheels/:wheel/leaderboard')
     leaderboard(@CurrentUser() user: JwtPayload, @Param(CODE) code: string, @Param('wheel') wheel: string, @Query() q: LeaderboardQuery) {
-        return this.campaigns.tierStandings(user.sub, code, wheel, q.stake);
+        return this.campaigns.leaderboard(user.sub, code, wheel, q);
     }
 
     /** ประวัติรางวัลของตัวเอง (เห็นเฉพาะของตัวเอง — ระบุตัวจาก token) ?wheel=&page=&limit= */
