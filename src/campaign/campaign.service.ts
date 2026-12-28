@@ -4,7 +4,6 @@ import { fetchAll } from '../supabase/fetch-all';
 import { AppError, must, throwRpcError } from '../common/app-error';
 import { AdminActor, isManager } from '../common/auth.guards';
 import { FulfillmentDto } from '../admin/admin.dto';
-import { randomUUID } from 'node:crypto';
 import {
     AdjustSpinsDto,
     CreateCampaignDto,
@@ -394,79 +393,17 @@ export class CampaignService {
     }
 
     async spin(playerId: string, code: string, wheelCode: string) {
-
-        // ============================
-        // UAT PREVIEW MODE
-        // ============================
-        const isUatPreview =
-            process.env.APP_ENV === 'uat' &&
-            process.env.UAT_SPIN_PREVIEW === 'true' &&
-            playerId === process.env.UAT_SPIN_PLAYER_ID &&
-            code === 'christmas-2026' &&
-            wheelCode.trim().toLowerCase() === 'main';
-
-        if (isUatPreview) {
-            const { data: prize, error } = await this.sb.db
-                .from('ld_wheel_prizes')
-                .select('code, prize_type, name, value_lak, image_url')
-                .eq('id', '3d9f8bdd-b310-4a03-9126-25fcd1cd69bd')
-                .single();
-
-            if (error) throwRpcError(error);
-
-            if (!prize) {
-                throw new Error('UAT_PRIZE_NOT_FOUND');
-            }
-
-            const odds = (await this.odds(code))
-                .filter((o) => o.wheel_code === 'main');
-
-            const slotIndex = odds.findIndex(
-                (o) => o.code === prize.code
-            );
-
-            if (slotIndex === -1) {
-                throw new Error('UAT_PRIZE_SLOT_NOT_FOUND');
-            }
-
-            return {
-                spinId: randomUUID(),
-                wheel: 'main',
-                slot: slotIndex + 1,
-                spunAt: new Date().toISOString(),
-                vipDays: 0,
-                remaining: 0,
-                phase: 'NORMAL',
-                testMode: true,
-                prize: {
-                    code: prize.code,
-                    type: prize.prize_type,
-                    name: prize.name,
-                    valueLak: prize.value_lak,
-                    imageUrl: prize.image_url,
-                },
-            };
-        }
-
-        // ============================
-        // NORMAL SPIN - CODE เดิม
-        // ============================
         const { data, error } = await this.sb.db.rpc('ld_spin_wheel', {
             p_player_id: playerId,
             p_campaign_code: code,
             p_wheel_code: wheelCode.trim().toLowerCase(),
         });
-
         if (error) throwRpcError(error);
-
         const r = data as RpcSpin;
 
-        const odds = (await this.odds(code))
-            .filter((o) => o.wheel_code === r.wheel);
-
-        const slot = odds.findIndex(
-            (o) => o.code === r.prize.code
-        ) + 1 || null;
+        // ลำดับช่องบนวงล้อ = ลำดับ segments ของ GET /campaigns/:code (รางวัลที่หมดยังอยู่บนวง)
+        const odds = (await this.odds(code)).filter((o) => o.wheel_code === r.wheel);
+        const slot = odds.findIndex((o) => o.code === r.prize.code) + 1 || null;
 
         return {
             spinId: r.spin_id,
@@ -475,6 +412,7 @@ export class CampaignService {
             spunAt: r.spun_at,
             vipDays: r.vip_days,
             remaining: r.remaining,
+            /** NORMAL / FINAL (รอบสุดท้าย: รางวัลที่เหลือโอกาสเท่ากัน) */
             phase: r.phase ?? 'NORMAL',
             prize: {
                 code: r.prize.code,
